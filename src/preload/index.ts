@@ -38,6 +38,8 @@ const plexoApi = {
   openNetworkSettings: () => invoke('openNetworkSettings'),
   updateSettings: (patch: AppSettings) => invoke('updateSettings', patch),
   probeUrl: (url: string) => invoke('probeUrl', url),
+  analyzeLink: (url: string, options?: { skipHttpFetch?: boolean }) =>
+    invoke('analyzeLink', url, options),
   chooseDestinationFolder: (defaultPath: string) => invoke('chooseDestinationFolder', defaultPath),
   chooseDownloadFile: () => invoke('chooseDownloadFile'),
   /** Where a file dropped on the window is on disk ('' for one that isn't a file). */

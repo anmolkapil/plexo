@@ -21,6 +21,7 @@ import {
 import { DownloadManager } from '../download/downloadManager'
 import { getDefaultDownloadsDir, getHomeDir } from '../download/paths'
 import { listHistory } from '../download/history'
+import { analyzeLink } from '../download/linkAnalyzer'
 import { probeUrl } from '../download/probe'
 import { FakeTelegramService } from '../telegram/fake'
 import { TelegramService, type TelegramServiceApi } from '../telegram/service'
@@ -221,6 +222,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
   })
 
   handle('probeUrl', async (_event, url) => probeUrl(url))
+  handle('analyzeLink', async (_event, url, options) => analyzeLink(url, options))
   onMagnetCheckStatus((status) => {
     const window = getWindow()
     if (window && !window.isDestroyed())

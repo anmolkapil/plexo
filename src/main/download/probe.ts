@@ -5,7 +5,7 @@ import { URL } from 'node:url'
 import type { BrowserContext, ProbeResult } from '../../shared/types'
 import { testKnobs } from '../testKnobs'
 import { requestHeaders } from './browserContext'
-import { parseContentDispositionFilename } from './contentDisposition'
+import { fileNameFromHeaders, headerValue, type HttpHeaders } from './httpHeaders'
 import { describeNzb, downloadNzbFile, indexerError, readNzbFile, sniffXml } from './nzb/nzbFile'
 import { USENET_OFF, usenetEnabled } from './nzb/usenetServer'
 import { normalizeEtag } from './fileVersion'
@@ -26,16 +26,9 @@ const NO_RESPONSE = 'The server did not respond — check the link and try again
  * with the whole file while serving every real chunk as asked (#101). */
 const PROBE_RANGE_END = 1023
 
-type Headers = Record<string, string | string[] | undefined>
-
-function headerValue(headers: Headers, name: string): string | undefined {
-  const value = headers[name]
-  return Array.isArray(value) ? value[0] : value
-}
-
 interface ProbeResponse {
   statusCode: number
-  headers: Headers
+  headers: HttpHeaders
 }
 
 /** GET with a small range: cheaper than fetching the body, and unlike HEAD it also tells us (via
@@ -64,7 +57,7 @@ function requestFirstBytes(
       (res) => {
         clearTimeout(timer)
         res.destroy()
-        resolve({ statusCode: res.statusCode ?? 0, headers: res.headers as Headers })
+        resolve({ statusCode: res.statusCode ?? 0, headers: res.headers as HttpHeaders })
       }
     )
     const timer = setTimeout(
@@ -77,23 +70,6 @@ function requestFirstBytes(
     })
     req.end()
   })
-}
-
-function fileNameFromHeaders(headers: Headers, url: URL): string {
-  const disposition = headerValue(headers, 'content-disposition')
-  if (disposition) {
-    const parsed = parseContentDispositionFilename(disposition)
-    if (parsed) return parsed
-  }
-  // Only the last segment is decoded: a malformed %-escape in a folder doesn't keep the file's
-  // name escaped, and an escaped slash stays part of the name.
-  let base = url.pathname.split('/').filter(Boolean).pop()
-  try {
-    if (base) base = decodeURIComponent(base)
-  } catch {
-    // A malformed %-escape: the raw name still names the file well enough.
-  }
-  return base && base.length > 0 ? base : 'download'
 }
 
 async function requestFollowingRedirects(
@@ -159,14 +135,14 @@ async function etagIsPerRange(
 }
 
 /** A link the server says is a torrent, or that is named like one. */
-function isTorrentLink(headers: Headers, url: URL): boolean {
+function isTorrentLink(headers: HttpHeaders, url: URL): boolean {
   const contentType = headerValue(headers, 'content-type') ?? ''
   return /^application\/x-bittorrent\b/i.test(contentType) || /\.torrent$/i.test(url.pathname)
 }
 
 /** A link the server says is an NZB, or that is named like one. Indexers serve them from API
  * links that say nothing in their path, so the type is what usually tells. */
-function isNzbLink(headers: Headers, url: URL, fileName: string): boolean {
+function isNzbLink(headers: HttpHeaders, url: URL, fileName: string): boolean {
   const contentType = headerValue(headers, 'content-type') ?? ''
   return (
     /^application\/x-nzb\b/i.test(contentType) ||
