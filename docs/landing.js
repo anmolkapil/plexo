@@ -3,6 +3,7 @@
   'use strict'
   const $ = (id) => document.getElementById(id)
   const repo = 'https://github.com/anmolkapil/plexo'
+  const latestReleaseURL = repo + '/releases/latest'
   const labels = { mac: 'macOS', win: 'Windows', linux: 'Linux' }
   const sectionIds = ['features', 'downloads', 'faq', 'support']
   const sectionLinks = Array.from(document.querySelectorAll('.nav-section-link'))
@@ -290,7 +291,7 @@
         const platform = element('div', 'download-platform')
         platform.append(element('h3', '', name), element('p', '', message))
         const link = element('a', 'asset-link download-action', 'View builds')
-        link.href = repo + '/releases'
+        link.href = latestReleaseURL
         card.append(platform, element('span'), element('span'), link)
         list.append(card)
       })
@@ -356,17 +357,11 @@
     }
     const model = window.PlexoDownloads.build(cleaned, env)
     const releaseSummary = element('div', 'release-summary')
-    releaseSummary.append(
-      element(
-        'span',
-        'release-kicker',
-        release.prerelease ? 'Latest pre-release' : 'Latest release'
-      )
-    )
+    releaseSummary.append(element('span', 'release-kicker', 'Latest stable release'))
     const releaseDetails = element('div', 'release-details')
     releaseDetails.append(element('span', 'release-version', release.tag_name || 'Latest'))
     const notes = element('a', '', 'Release notes')
-    notes.href = safeReleaseURL(release.html_url) || repo + '/releases'
+    notes.href = safeReleaseURL(release.html_url) || latestReleaseURL
     releaseDetails.append(notes)
     const archive = element('span', 'release-archive')
     archive.append('Looking for an older build? ')
@@ -446,21 +441,16 @@
     const timeout = setTimeout(() => controller.abort(), 9000)
     try {
       const [response, env] = await Promise.all([
-        fetch('https://api.github.com/repos/anmolkapil/plexo/releases?per_page=10', {
+        fetch('https://api.github.com/repos/anmolkapil/plexo/releases/latest', {
           signal: controller.signal
         }),
         environment()
       ])
       if (!response.ok) throw new Error('Release lookup failed')
-      const releases = await response.json()
-      const release =
-        Array.isArray(releases) &&
-        releases.find(
-          (release) =>
-            !release.draft &&
-            release.assets?.some((asset) => window.PlexoDownloads.describe(asset.name))
-        )
-      if (!release) throw new Error('No release builds found')
+      const release = await response.json()
+      if (!release?.assets?.some((asset) => window.PlexoDownloads.describe(asset.name))) {
+        throw new Error('No release builds found')
+      }
       renderRelease(release, env)
     } catch {
       $('release-meta').textContent =

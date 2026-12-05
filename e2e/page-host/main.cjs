@@ -7,9 +7,9 @@ const scenario = JSON.parse(process.env.PAGE_SCENARIO)
 
 app.whenReady().then(async () => {
   session.defaultSession.protocol.handle('https', (request) => {
-    if (new URL(request.url).hostname === 'api.github.com') {
+    if (request.url === 'https://api.github.com/repos/anmolkapil/plexo/releases/latest') {
       return scenario.apiStatus === 200
-        ? Response.json(scenario.releases)
+        ? Response.json(scenario.release)
         : new Response('', { status: scenario.apiStatus })
     }
     return new Response('', { status: 404 }) // fonts and anything else: not needed
