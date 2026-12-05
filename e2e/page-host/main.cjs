@@ -21,6 +21,8 @@ app.whenReady().then(async () => {
       // The preload has to change what the page's own scripts see.
       contextIsolation: false,
       sandbox: false,
+      // A hidden test window would otherwise have requestAnimationFrame and timers throttled.
+      backgroundThrottling: false,
       preload: path.join(__dirname, 'preload.cjs')
     }
   })

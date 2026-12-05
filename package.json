@@ -26,6 +26,7 @@
     "build:mac": "npm run build:app && electron-builder --mac",
     "build:linux": "npm run build:app && electron-builder --linux",
     "build:extension": "node extension/build.mjs",
+    "test:unit": "node scripts/run-unit-tests.mjs",
     "test:e2e": "playwright test",
     "test:e2e:smoke": "playwright test --grep @smoke"
   },
