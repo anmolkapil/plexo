@@ -59,9 +59,10 @@ const NOISE = [
   'Plexo-1.0.0-rc.4-arm64-mac.zip'
 ]
 const BASE = 'https://github.com/anmolkapil/plexo/releases/download/v1.0.0/'
-const release = (names: string[] = [...SHIPPED, ...NOISE]) => ({
+const RELEASE_NOTES = 'https://github.com/anmolkapil/plexo/releases/tag/v1.0.0'
+const release = (names: string[] = [...SHIPPED, ...NOISE]): unknown => ({
   tag_name: 'v1.0.0',
-  html_url: 'https://github.com/anmolkapil/plexo/releases/tag/v1.0.0',
+  html_url: RELEASE_NOTES,
   prerelease: false,
   assets: names.map((name, i) => ({
     name,
@@ -304,7 +305,7 @@ test.describe('the download page', () => {
       await expect(page.locator('#release-meta .release-version')).toHaveText('v1.0.0')
       await expect(page.getByRole('link', { name: 'Release notes' })).toHaveAttribute(
         'href',
-        release().html_url
+        RELEASE_NOTES
       )
       await expect(page.locator('.os-panel .asset-link')).toHaveCount(SHIPPED.length)
       await expect(page.locator('.os-panel .download-size')).toHaveCount(SHIPPED.length)
