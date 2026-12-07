@@ -5,8 +5,14 @@
   "settings": {
     "language": {
       "title": "Language",
-      "hint": "Changes menus, dialogs and notifications right away."
+      "hint": "Applies on Save. Currently covers menus, update dialogs and notifications."
     }
+  },
+  "notifications": {
+    "downloadCompleteTitle": "Download complete",
+    "downloadCompleteBody": "{{fileName}} has finished downloading. Click to show in folder.",
+    "downloadFailedTitle": "Download failed",
+    "downloadFailedBody": "{{fileName}}: {{reason}}"
   },
   "tray": {
     "open": "Open Plexo",

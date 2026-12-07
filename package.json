@@ -47,7 +47,6 @@
     "parse-torrent": "11.0.24",
     "qrcode": "^1.5.4",
     "react-day-picker": "^10.0.2",
-    "react-i18next": "^18.0.3",
     "telegram": "^2.26.22",
     "webtorrent": "3.0.21",
     "zustand": "^5.0.15"
@@ -77,6 +76,7 @@
     "prettier": "^3.7.4",
     "react": "^19.2.1",
     "react-dom": "^19.2.1",
+    "react-i18next": "^18.0.3",
     "tailwindcss": "^4.3.3",
     "typescript": "^5.9.3",
     "vite": "^7.2.6"

@@ -154,19 +154,19 @@ export function registerIpcHandlers(
 
   let privacyRevision = 0
   handle('updateSettings', async (_event, patch) => {
-    // The one setting main also applies — before saving, so a failed write still switches the
-    // window to the theme the toggle now shows.
+    // Theme is an immediate toggle: even a failed write keeps the window consistent with it.
     if (patch?.themeSource === 'light' || patch?.themeSource === 'dark') {
       nativeTheme.themeSource = patch.themeSource
-    }
-    if (isLocaleCode(patch?.language)) {
-      await changeMainLanguage(patch.language)
-      onLanguageChanged?.()
     }
     const choice = patch?.v1ErrorReporting
     const revision = typeof choice === 'boolean' ? ++privacyRevision : undefined
     if (choice === false) void setReporting(false)
     await saveSettings(patch)
+    // Language is a dialog draft: failed saves must leave main and renderer unchanged.
+    if (isLocaleCode(patch?.language)) {
+      await changeMainLanguage(patch.language)
+      onLanguageChanged?.()
+    }
     if (revision === privacyRevision && choice === true) await setReporting(true)
     if (revision !== undefined && Object.keys(patch).length === 1) return
     // Read back rather than taken from the patch: what was saved is what passed the checks.

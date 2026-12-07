@@ -106,7 +106,6 @@ interface AppStore {
   setSlowMode: (on: boolean) => void
   setSlowModeSpeed: (bytesPerSec: number) => void
   setSpeedUnit: (unit: SpeedUnit) => void
-  setLanguage: (language: string) => void
   /** Pinned default destination folder. When set, new downloads start here rather than
    * remembering one-off folder changes. */
   defaultDestinationDir?: string
@@ -332,11 +331,6 @@ export const useAppStore = create<AppStore>((set, get) => ({
   setSpeedUnit: (speedUnit) => {
     set({ speedUnit })
     persist({ speedUnit })
-  },
-
-  setLanguage: (language) => {
-    set({ language })
-    persist({ language })
   },
 
   setDraftUrl: (draftUrl) => set({ draftUrl }),

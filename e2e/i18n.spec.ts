@@ -7,6 +7,7 @@ test.describe('i18n setup @smoke', () => {
   test('resolveLanguage matches exact tags, Chinese script tags, base tags, and fallback', () => {
     expect(resolveLanguage(['zh-Hans-CN'], ['en', 'zh-CN'])).toBe('zh-CN')
     expect(resolveLanguage(['zh-Hans'], ['en', 'zh-CN'])).toBe('zh-CN')
+    expect(resolveLanguage(['zh'], ['en', 'zh-CN', 'zh-TW'])).toBe('zh-CN')
     expect(resolveLanguage(['zh-Hant-TW'], ['en', 'zh-CN', 'zh-TW'])).toBe('zh-TW')
     expect(resolveLanguage(['fr-CA', 'en-US'], ['en', 'fr'])).toBe('fr')
     expect(resolveLanguage(['en-GB'], ['en', 'zh-CN'])).toBe('en')

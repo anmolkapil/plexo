@@ -74,7 +74,7 @@ export function resolveLanguage(
     if (exact) return exact
 
     const lower = candidate.toLowerCase()
-    if (lower.startsWith('zh-hans') || lower === 'zh-cn' || lower === 'zh-sg') {
+    if (lower === 'zh' || lower.startsWith('zh-hans') || lower === 'zh-cn' || lower === 'zh-sg') {
       const simplified = findIgnoreCase(available, 'zh-CN')
       if (simplified) return simplified
     }
