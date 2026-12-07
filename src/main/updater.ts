@@ -12,6 +12,7 @@ import { IpcChannels } from '../shared/ipc-channels'
 import { DOWNLOAD_PAGE } from '../shared/links'
 import type { UpdateState } from '../shared/types'
 import { saveSettings } from './settings'
+import { autostart } from './autostart'
 
 const CHECK_EVERY_MS = 4 * 60 * 60_000
 
@@ -146,6 +147,7 @@ export function startUpdater(window: () => BrowserWindow | null, autoUpdate: boo
   getWindow = window
   state = { ...state, autoUpdate }
   autoUpdater.autoDownload = autoUpdate
+  autostart.watchUpdates(autoUpdater)
   // On by default for an rc build, and then it only ever looks for newer rc tags: 1.0.0 would
   // never reach it. Off, every build follows Latest, whatever its version. A release marked
   // pre-release on GitHub is never Latest, so it reaches nobody.

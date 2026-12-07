@@ -1,4 +1,4 @@
-import { readFile, rename, writeFile } from 'node:fs/promises'
+import { readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 const writeChains = new Map<string, Promise<unknown>>()
@@ -40,14 +40,37 @@ export async function renameWithRetry(from: string, to: string): Promise<void> {
  * written via a temp file + rename so a crash mid-write can't leave a half-written file (which
  * would read back as corrupt and wipe every saved value). The temp name is per process, so a
  * second running instance can't truncate it mid-rename. */
-export function updateJson(path: string, update: (current: unknown) => unknown): Promise<void> {
+export function updateJson<T>(
+  path: string,
+  update: (current: unknown) => T,
+  prepare?: (next: T, current: unknown) => Promise<() => Promise<void>>
+): Promise<void> {
   const next = (writeChains.get(path) ?? Promise.resolve())
     .catch(() => {})
     .then(async () => {
-      const value = update(await readJsonNow(path))
+      const current = await readJsonNow(path)
+      const value = update(current)
       const temporaryPath = `${path}.${process.pid}.tmp`
+      // Stage first: disk failures must not change OS startup registration. The optional
+      // hook runs inside this file's queue, and undoes its side effect if the commit fails.
       await writeFile(temporaryPath, JSON.stringify(value, null, 2), 'utf-8')
-      await renameWithRetry(temporaryPath, path)
+      let rollback: (() => Promise<void>) | undefined
+      try {
+        rollback = await prepare?.(value, current)
+        await renameWithRetry(temporaryPath, path)
+      } catch (error) {
+        try {
+          await rollback?.()
+        } catch (undoError) {
+          throw new AggregateError(
+            [error, undoError],
+            'Could not save settings or restore startup registration. Check your system startup settings.'
+          )
+        }
+        throw error
+      } finally {
+        await rm(temporaryPath, { force: true }).catch(() => {})
+      }
     })
   writeChains.set(path, next)
   return next

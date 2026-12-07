@@ -1,7 +1,13 @@
 import type { Locator } from '@playwright/test'
 import { existsSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import {
+  readLinuxDesktopEntry,
+  refreshLinuxDesktopEntry,
+  writeLinuxDesktopEntry
+} from '../src/main/autostartDesktop'
 import { expect, test, type PlexoApp } from './fixtures'
 
 // Issue #258: Start Plexo minimized in system tray and launch at startup.
@@ -64,9 +70,10 @@ test.describe('startup and minimized settings @smoke', () => {
     const minimizedSwitch = dialog.getByRole('switch', { name: 'Start minimized', exact: true })
 
     await expect(launchSwitch).not.toBeChecked()
-    await expect(minimizedSwitch).not.toBeChecked()
+    await expect(minimizedSwitch).toBeDisabled()
 
     await launchSwitch.check()
+    await expect(minimizedSwitch).toBeEnabled()
     await minimizedSwitch.check()
 
     await expect(launchSwitch).toBeChecked()
@@ -109,8 +116,11 @@ test.describe('startup and minimized settings @smoke', () => {
       reopened.getByRole('switch', { name: 'Start minimized', exact: true })
     ).toBeChecked()
 
-    await reopened.getByRole('switch', { name: 'Launch on startup', exact: true }).uncheck()
     await reopened.getByRole('switch', { name: 'Start minimized', exact: true }).uncheck()
+    await reopened.getByRole('switch', { name: 'Launch on startup', exact: true }).uncheck()
+    await expect(
+      reopened.getByRole('switch', { name: 'Start minimized', exact: true })
+    ).toBeDisabled()
     await reopened.getByRole('button', { name: 'Save', exact: true }).click()
     await expect(reopened).toBeHidden()
 
@@ -158,5 +168,133 @@ test.describe('startup and minimized settings @smoke', () => {
         )
       )
       .toBe(true)
+  })
+
+  test('Linux preserves existing autostart entry when toggling only Start minimized', async ({
+    plexo,
+    dirs
+  }) => {
+    test.skip(process.platform !== 'linux', 'Linux XDG autostart only')
+    await plexo.quit()
+
+    const autostartDir = join(dirs.userData, 'autostart')
+    const desktopPath = join(autostartDir, 'plexo.desktop')
+    await mkdir(autostartDir, { recursive: true })
+    await writeFile(
+      desktopPath,
+      '[Desktop Entry]\nType=Application\nName=Plexo\nExec="/usr/bin/plexo"\n',
+      'utf8'
+    )
+
+    await plexo.launch()
+    const initial = await plexo.page.evaluate(() => window.plexo.initialState)
+    expect(initial.openAtLogin).toBe(true)
+    expect(initial.startMinimized).toBe(false)
+
+    const dialog = await openSettingsDialog(plexo)
+    const launchSwitch = dialog.getByRole('switch', { name: 'Launch on startup', exact: true })
+    const minimizedSwitch = dialog.getByRole('switch', { name: 'Start minimized', exact: true })
+    await expect(launchSwitch).toBeChecked()
+    await expect(minimizedSwitch).not.toBeChecked()
+
+    await minimizedSwitch.check()
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(dialog).toBeHidden()
+
+    expect(existsSync(desktopPath)).toBe(true)
+    const updatedDesktop = await readFile(desktopPath, 'utf8')
+    expect(updatedDesktop).toContain('" --minimized')
+  })
+
+  test('Linux autostart failure does not commit the dialog or leak its other settings', async ({
+    plexo,
+    dirs
+  }) => {
+    test.skip(process.platform !== 'linux', 'Linux XDG autostart only')
+    const settingsFile = join(dirs.userData, 'app-settings.json')
+    const before = JSON.parse(await readFile(settingsFile, 'utf8'))
+    // A file where the directory belongs reliably fails even when tests run as root.
+    await writeFile(join(dirs.userData, 'autostart'), 'not a directory')
+    const dialog = await openSettingsDialog(plexo)
+    await dialog.getByRole('switch', { name: 'Launch on startup', exact: true }).check()
+    await dialog
+      .getByRole('button', { name: 'Increase simultaneous downloads', exact: true })
+      .click()
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(dialog.getByRole('alert')).toBeVisible()
+    await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeEnabled()
+    await expect(dialog).toBeVisible()
+    expect(JSON.parse(await readFile(settingsFile, 'utf8'))).toEqual(before)
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await plexo.api.updateSettings({ speedUnit: 'bits' })
+    expect(JSON.parse(await readFile(settingsFile, 'utf8'))).toEqual({
+      ...before,
+      speedUnit: 'bits'
+    })
+    await plexo.relaunch()
+    const initial = await plexo.page.evaluate(() => window.plexo.initialState)
+    expect(initial.openAtLogin).toBe(false)
+    expect(initial.downloadsAtOnce).toBe(2)
+    expect(initial.speedUnit).toBe('bits')
+    expect(initial.downloadsDir).not.toBe('')
+    await rm(join(dirs.userData, 'autostart'))
+  })
+
+  test('Linux startup refreshes stale AppImage path in autostart entry', async ({
+    plexo,
+    dirs
+  }) => {
+    test.skip(process.platform !== 'linux', 'Linux XDG autostart only')
+    await plexo.quit()
+
+    const autostartDir = join(dirs.userData, 'autostart')
+    const desktopPath = join(autostartDir, 'plexo.desktop')
+    await mkdir(autostartDir, { recursive: true })
+    await writeFile(
+      desktopPath,
+      '[Desktop Entry]\nType=Application\nName=Plexo\nExec="/old/Plexo-1.0.0.AppImage" --minimized\n',
+      'utf8'
+    )
+
+    await plexo.launch({ APPIMAGE: '/new/Plexo-1.0.1.AppImage' })
+    const desktop = await readFile(desktopPath, 'utf8')
+    expect(desktop).toContain('Exec="/new/Plexo-1.0.1.AppImage" --minimized')
+  })
+
+  test('Linux desktop entry helpers refresh AppImage paths, preserve flags, and respect disabled entries', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'plexo-autostart-'))
+    const desktopPath = join(dir, 'autostart', 'plexo.desktop')
+    try {
+      await writeLinuxDesktopEntry(desktopPath, '/old/Plexo 100%.AppImage', true)
+      const initial = await readFile(desktopPath, 'utf8')
+      expect(initial).toContain('Exec="/old/Plexo 100%%.AppImage" --minimized')
+
+      // Refreshes stale AppImage path while preserving --minimized when saved setting is unset.
+      const updated = await refreshLinuxDesktopEntry(desktopPath, '/new/Plexo-1.0.1.AppImage')
+      expect(updated).toBe(true)
+      const refreshed = await readFile(desktopPath, 'utf8')
+      expect(refreshed).toContain('Exec="/new/Plexo-1.0.1.AppImage" --minimized')
+
+      // No-op when path and minimized flag already match.
+      expect(await refreshLinuxDesktopEntry(desktopPath, '/new/Plexo-1.0.1.AppImage')).toBe(false)
+
+      // Respects desktop-environment disabled entries (Hidden=true / X-GNOME-Autostart-enabled=false).
+      await writeFile(
+        desktopPath,
+        '[Desktop Entry]\nType=Application\nExec="/old/Plexo.AppImage"\nHidden=true\n',
+        'utf8'
+      )
+      expect(readLinuxDesktopEntry(desktopPath)?.enabled).toBe(false)
+      expect(await refreshLinuxDesktopEntry(desktopPath, '/new/Plexo.AppImage')).toBe(false)
+
+      await writeFile(
+        desktopPath,
+        '[Desktop Entry]\nType=Application\nExec="/old/Plexo.AppImage"\nX-GNOME-Autostart-enabled=false\n',
+        'utf8'
+      )
+      expect(readLinuxDesktopEntry(desktopPath)?.enabled).toBe(false)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })

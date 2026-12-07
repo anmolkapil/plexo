@@ -403,7 +403,7 @@ function GeneralPage({
 
       <section className={sectionClass}>
         <div className="flex items-center justify-between gap-4">
-          <div className="flex flex-col gap-1">
+          <div className={openAtLogin ? 'flex flex-col gap-1' : 'flex flex-col gap-1 opacity-60'}>
             <h4 className={headingClass}>Start minimized</h4>
             <p className={hintClass}>
               When launched at startup, open Plexo in the system tray without showing the main
@@ -411,7 +411,8 @@ function GeneralPage({
             </p>
           </div>
           <Switch
-            checked={startMinimized}
+            checked={openAtLogin && startMinimized}
+            disabled={!openAtLogin}
             onCheckedChange={(startMinimized) => change({ startMinimized })}
             aria-label="Start minimized"
           />

@@ -44,7 +44,7 @@ import {
   networkPreferencesForWindow,
   saveSettings
 } from '../settings'
-import { applyAutostart, isAutostartRegistered } from '../autostart'
+import { autostart } from '../autostart'
 import {
   checkForUpdates,
   downloadUpdate,
@@ -157,17 +157,19 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
     const choice = patch?.v1ErrorReporting
     const revision = typeof choice === 'boolean' ? ++privacyRevision : undefined
     if (choice === false) void setReporting(false)
-    await saveSettings(patch)
+    await saveSettings(patch, (next, previous) =>
+      autostart.prepare(
+        {
+          ...(patch?.openAtLogin !== undefined && { openAtLogin: next.openAtLogin }),
+          ...(patch?.startMinimized !== undefined && { startMinimized: next.startMinimized })
+        },
+        previous
+      )
+    )
     if (revision === privacyRevision && choice === true) await setReporting(true)
     if (revision !== undefined && Object.keys(patch).length === 1) return
     // Read back rather than taken from the patch: what was saved is what passed the checks.
     const applied = await loadSettings()
-    if (patch?.openAtLogin !== undefined || patch?.startMinimized !== undefined) {
-      await applyAutostart({
-        openAtLogin: Boolean(applied.openAtLogin),
-        startMinimized: Boolean(applied.startMinimized)
-      })
-    }
     await manager.applySettings(applied)
   })
 
@@ -206,8 +208,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
         destinationDir: destinationExists ? effectiveDir : undefined,
         defaultDestinationDir: settings.defaultDestinationDir,
         ...(!canSealPasswords() && { noKeychain: true }),
-        openAtLogin: settings.openAtLogin ?? isAutostartRegistered(),
-        startMinimized: settings.startMinimized ?? false
+        ...autostart.state(settings)
       } satisfies InitialState
     } catch (error) {
       console.error('[plexo] failed to read initial state', error)

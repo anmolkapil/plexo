@@ -146,14 +146,18 @@ function passwordsSealed(settings: AppSettings): AppSettings {
  * one already saved — the window never has it to send back — as long as it's still for the same
  * proxy and username. Sent with another type, host, port or username, it's dropped: a password
  * never goes to a proxy it wasn't typed for. */
-function withSavedPasswords(sent: unknown, saved: NetworkPreferences): unknown {
+function withSavedPasswords(
+  sent: unknown,
+  saved: NetworkPreferences,
+  passwords: Map<string, string>
+): unknown {
   if (!isRecord(sent)) return sent
   // A network left out is reset: its password goes with it.
-  for (const id of inMemory.keys()) if (!(id in sent)) inMemory.delete(id)
+  for (const id of passwords.keys()) if (!(id in sent)) passwords.delete(id)
   const result: Record<string, unknown> = {}
   for (const [id, value] of Object.entries(sent)) {
     if (!isRecord(value) || !isRecord(value.proxy)) {
-      inMemory.delete(id)
+      passwords.delete(id)
       result[id] = value
       continue
     }
@@ -172,13 +176,13 @@ function withSavedPasswords(sent: unknown, saved: NetworkPreferences): unknown {
     } else if (typeof password === 'string' && password !== '') {
       const sealedPassword = seal(password)
       if (sealedPassword) {
-        inMemory.delete(id)
+        passwords.delete(id)
         proxy = { ...fields, sealedPassword }
       } else {
-        inMemory.set(id, password)
+        passwords.set(id, password)
       }
     } else {
-      inMemory.delete(id)
+      passwords.delete(id)
     }
     result[id] = { ...value, proxy }
   }
@@ -298,7 +302,10 @@ export async function sealProxyPasswords(): Promise<void> {
 }
 
 /** Merges `patch` over what's saved. */
-export function saveSettings(patch: unknown): Promise<void> {
+export function saveSettings(
+  patch: unknown,
+  prepare?: (next: AppSettings, previous: AppSettings) => Promise<() => Promise<void>>
+): Promise<void> {
   if (
     isRecord(patch) &&
     patch.downloadSchedule !== undefined &&
@@ -306,19 +313,32 @@ export function saveSettings(patch: unknown): Promise<void> {
   ) {
     return Promise.reject(new Error('Choose different start and stop times and at least one day.'))
   }
-  return updateJson(settingsPath(), (current) => {
-    const saved = sanitizeSettings(current)
-    const merged = { ...saved, ...(isRecord(patch) ? patch : {}) }
-    if (isRecord(patch) && 'defaultDestinationDir' in patch && !patch.defaultDestinationDir) {
-      delete (merged as Record<string, unknown>).defaultDestinationDir
+  let passwords: Map<string, string> | undefined
+  return updateJson(
+    settingsPath(),
+    (current) => {
+      passwords = new Map(inMemory)
+      const saved = sanitizeSettings(current)
+      const merged = { ...saved, ...(isRecord(patch) ? patch : {}) }
+      if (isRecord(patch) && 'defaultDestinationDir' in patch && !patch.defaultDestinationDir) {
+        delete (merged as Record<string, unknown>).defaultDestinationDir
+      }
+      if (isRecord(patch) && patch.networkPreferences !== undefined) {
+        merged.networkPreferences = withSavedPasswords(
+          patch.networkPreferences,
+          saved.networkPreferences ?? {},
+          passwords
+        ) as NetworkPreferences
+      }
+      return passwordsSealed(sanitizeSettings(merged))
+    },
+    prepare ? (next, current) => prepare(next, sanitizeSettings(current)) : undefined
+  ).then(() => {
+    // A failed startup transaction must not change session-only proxy passwords either.
+    if (passwords) {
+      inMemory.clear()
+      for (const [id, password] of passwords) inMemory.set(id, password)
     }
-    if (isRecord(patch) && patch.networkPreferences !== undefined) {
-      merged.networkPreferences = withSavedPasswords(
-        patch.networkPreferences,
-        saved.networkPreferences ?? {}
-      ) as NetworkPreferences
-    }
-    return passwordsSealed(sanitizeSettings(merged))
   })
 }
 

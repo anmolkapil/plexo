@@ -14,6 +14,7 @@ import icon from '../../resources/icon-dark.png?asset'
 import { registerIpcHandlers } from './ipc/handlers'
 import { keepsRunningForBrowser, startBridge } from './browserBridge'
 import { acceptedLink, bringForward, linkFromArgs, offerLink, pendingLinks } from './openLinks'
+import { autostart } from './autostart'
 import {
   loadSettings,
   loadThemeSource,
@@ -113,23 +114,11 @@ function titleBarOverlay(): Electron.TitleBarOverlayOptions {
 }
 
 function shouldStartMinimized(settings: AppSettings): boolean {
-  if (linkFromArgs(process.argv) || pendingLinks().length > 0) return false
-  const argv = process.argv
-  if (
-    argv.includes('--minimized') ||
-    argv.includes('--start-minimized') ||
-    argv.includes('--hidden')
-  ) {
-    return true
-  }
-  if (process.platform === 'darwin' && settings.startMinimized && !testKnobs.userDataDir) {
-    try {
-      return app.getLoginItemSettings().wasOpenedAtLogin
-    } catch {
-      return false
-    }
-  }
-  return false
+  return autostart.shouldStartMinimized(
+    settings,
+    process.argv,
+    Boolean(linkFromArgs(process.argv) || pendingLinks().length)
+  )
 }
 
 function createWindow(startMinimized = false): void {
@@ -285,6 +274,7 @@ app.whenReady().then(async () => {
   })
 
   const settings = await loadSettings()
+  autostart.syncOnStartup(settings)
   const startMinimized = shouldStartMinimized(settings)
   createWindow(startMinimized)
   if (testKnobs.hideWindow) app.dock?.hide()
