@@ -1,3 +1,5 @@
+import type { ProbeLinkMetadata } from './linkAnalysis'
+
 export type NetworkInterfaceKind = 'wifi' | 'usb' | 'ethernet' | 'bridge' | 'other'
 export type IpFamily = 4 | 6
 
@@ -34,6 +36,8 @@ interface ProbeResultBase {
   /** Strong validators, used to detect if the remote content changes between pause and resume. */
   etag: string | null
   lastModified: string | null
+  /** Headers, redirects, and TLS info captured during the probe itself for offline link checks. */
+  linkMetadata?: ProbeLinkMetadata
 }
 
 export interface HttpProbeResult extends ProbeResultBase {
@@ -571,6 +575,10 @@ export interface DownloadSchedule {
 export interface AppSettings {
   /** Absent until Continue in the v1 welcome dialog. The choice also marks onboarding complete. */
   v1ErrorReporting?: boolean
+  /** Run local offline link-safety checks before starting a download (default: true). */
+  linkSafetyEnabled?: boolean
+  /** Opt-in: query DNS records and public RDAP for link domain intelligence (default: false). */
+  linkOnlineIntel?: boolean
   downloadSchedule?: DownloadSchedule
   themeSource?: ThemeSource
   /** Only ever saved as false: updates download on their own unless turned off. */
@@ -607,6 +615,8 @@ export const DEFAULT_SLOW_MODE_SPEED = 2 * 1024 ** 2
  * saved value flashes in over a default a moment after launch. */
 export interface InitialState {
   v1ErrorReporting?: boolean
+  linkSafetyEnabled: boolean
+  linkOnlineIntel: boolean
   reportingAvailability: 'configured' | 'unconfigured' | 'do-not-track'
   downloadSchedule?: DownloadSchedule
   homeDir: string

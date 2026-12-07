@@ -184,6 +184,8 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
         ]))
       event.returnValue = {
         v1ErrorReporting: settings.v1ErrorReporting,
+        linkSafetyEnabled: settings.linkSafetyEnabled !== false,
+        linkOnlineIntel: settings.linkOnlineIntel === true,
         reportingAvailability: reportingAvailability(),
         downloadSchedule: settings.downloadSchedule,
         homeDir: getHomeDir(),
@@ -204,6 +206,8 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
       console.error('[plexo] failed to read initial state', error)
       // No getPath() here — it may be what threw. An empty destination just keeps Start disabled.
       event.returnValue = {
+        linkSafetyEnabled: true,
+        linkOnlineIntel: false,
         reportingAvailability: 'unconfigured',
         homeDir: '',
         downloadsDir: '',

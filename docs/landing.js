@@ -28,10 +28,6 @@
   }
 
   function queueActiveSectionUpdate() {
-    if (document.hidden) {
-      updateActiveSection()
-      return
-    }
     if (!navFrame) navFrame = window.requestAnimationFrame(updateActiveSection)
   }
 

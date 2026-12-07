@@ -37,6 +37,8 @@ import {
   registrableDomain,
   type DnsResolver
 } from '../linkAnalyzer'
+import { extractHttpMetadata } from '../httpHeaders'
+import { parseDomainInfo } from '../publicSuffix'
 
 // ─── minimal X.509 DER self-signed cert builder (zero external OpenSSL binary) ───
 
@@ -215,13 +217,25 @@ describe('pure URL and IP helpers', () => {
     assert.ok(!isPrivateOrReservedIp('93.184.216.34'))
   })
 
-  it('extracts TLDs, registrable domains, and trusted hosts', () => {
+  it('extracts TLDs, PSL registrable domains, and trusted hosts', () => {
     assert.equal(extractTld('phish.tk'), '.tk')
     assert.equal(extractTld('127.0.0.1'), '')
     assert.equal(registrableDomain('login.paypal.com.evil.co.uk'), 'evil.co.uk')
     assert.equal(registrableDomain('dl.google.com'), 'google.com')
+    assert.equal(registrableDomain('evil.github.io'), 'evil.github.io')
+    assert.equal(registrableDomain('sub.evil.github.io'), 'evil.github.io')
+    assert.equal(registrableDomain('phish.pages.dev'), 'phish.pages.dev')
+    assert.equal(registrableDomain('my-app.vercel.app'), 'my-app.vercel.app')
+    assert.equal(
+      registrableDomain('bucket.s3.us-east-1.amazonaws.com'),
+      'bucket.s3.us-east-1.amazonaws.com'
+    )
+    assert.equal(registrableDomain('www.ck'), 'www.ck')
+    assert.equal(parseDomainInfo('evil.github.io').isPrivateSuffix, true)
+    assert.equal(parseDomainInfo('evil.co.uk').isPrivateSuffix, false)
     assert.ok(isTrustedHost('objects.githubusercontent.com'))
     assert.ok(!isTrustedHost('github.com.evil.com'))
+    assert.ok(!isTrustedHost('evil.s3.amazonaws.com'))
   })
 
   it('computes highestRisk and bounded risk scores', () => {
@@ -260,6 +274,10 @@ describe('URL structure heuristics and anti-false-positive rules', () => {
     const ms = analyzeStruct('https://download.microsoft.com/My%20File%20v2.zip')
     assert.ok(!ms.indicators.some((i) => i.id === 'brand-impersonation'))
     assert.ok(!ms.indicators.some((i) => i.id === 'url-encoding-obfuscation'))
+
+    const benignGhPages = analyzeStruct('https://anmolkapil.github.io/plexo/archive.zip')
+    assert.equal(benignGhPages.meta.registrableDomain, 'anmolkapil.github.io')
+    assert.ok(!benignGhPages.indicators.some((i) => i.id === 'brand-impersonation'))
   })
 
   it('detects phishing brand impersonation, typosquatting, and lure keywords', () => {
@@ -273,6 +291,17 @@ describe('URL structure heuristics and anti-false-positive rules', () => {
 
     const typo = analyzeStruct('https://githuh.com/archive.zip')
     assert.ok(typo.indicators.some((i) => i.id === 'brand-impersonation' && i.risk === 'high'))
+
+    const ghPagesImpersonation = analyzeStruct('https://paypal-login.github.io/verify')
+    assert.ok(
+      ghPagesImpersonation.indicators.some(
+        (i) => i.id === 'brand-impersonation' && i.risk === 'high'
+      )
+    )
+    const ghBrandOnPages = analyzeStruct('https://github-support.github.io/verify')
+    assert.ok(
+      ghBrandOnPages.indicators.some((i) => i.id === 'brand-impersonation' && i.risk === 'high')
+    )
   })
 
   it('detects IDN homographs, double extensions, userinfo, obfuscated IPs, and open redirects', () => {
@@ -305,7 +334,93 @@ describe('URL structure heuristics and anti-false-positive rules', () => {
   })
 })
 
-describe('full analyzeLink integration against local HTTP, TLS, DNS, and RDAP', () => {
+describe('privacy-first offline defaults and probe header reuse', () => {
+  it('makes zero HTTP, DNS, or RDAP requests by default', async () => {
+    let httpHits = 0
+    let dnsCalls = 0
+    const server = createHttpServer((_req, res) => {
+      httpHits += 1
+      res.writeHead(200).end()
+    })
+    const { port, close } = await listenHttp(server)
+    const countingDns = makeMockDns({
+      lookup: async () => {
+        dnsCalls += 1
+        return ['93.184.216.34']
+      }
+    })
+
+    try {
+      const result = await analyzeLink(`http://127.0.0.1:${port}/invoice.pdf.exe`, {
+        dnsResolver: countingDns,
+        rdapEndpoint: `http://127.0.0.1:${port}/rdap`
+      })
+      assert.equal(httpHits, 0)
+      assert.equal(dnsCalls, 0)
+      assert.deepEqual(result.checks, {
+        url: true,
+        headers: false,
+        tls: false,
+        dns: false,
+        rdap: false
+      })
+      assert.equal(result.overallRisk, 'critical')
+      assert.ok(result.indicators.some((i) => i.id === 'double-extension'))
+    } finally {
+      await close()
+    }
+  })
+
+  it('catches Content-Disposition spoofing offline using headers probe already fetched', async () => {
+    let hitCount = 0
+    const server = createHttpServer((_req, res) => {
+      hitCount += 1
+      res.writeHead(200).end()
+    })
+    const { port, close } = await listenHttp(server)
+
+    try {
+      const finalUrl = `http://127.0.0.1:${port}/files/statement.pdf`
+      const httpMetadata = extractHttpMetadata(
+        206,
+        {
+          'content-type': 'application/octet-stream',
+          'content-disposition': 'attachment; filename="payload.exe"',
+          'content-range': 'bytes 0-3/2048',
+          'content-length': '4'
+        },
+        new URL(finalUrl)
+      )
+      const result = await analyzeLink(`http://127.0.0.1:${port}/go`, {
+        probe: {
+          finalUrl,
+          redirects: [
+            { url: `http://127.0.0.1:${port}/go`, statusCode: 302 },
+            { url: finalUrl, statusCode: 206 }
+          ],
+          httpMetadata,
+          ssl: null
+        }
+      })
+      assert.equal(hitCount, 0)
+      assert.equal(result.overallRisk, 'critical')
+      assert.ok(result.indicators.some((i) => i.id === 'header-extension-spoofing'))
+      assert.equal(result.httpMetadata?.fileName, 'payload.exe')
+      assert.equal(result.redirects.length, 2)
+      assert.deepEqual(result.checks, {
+        url: true,
+        headers: true,
+        tls: false,
+        dns: false,
+        rdap: false
+      })
+    } finally {
+      await close()
+    }
+  })
+})
+
+describe('opt-in analyzeLink integration against local HTTP, TLS, DNS, and RDAP', () => {
   it('traces cross-domain redirects, falls back from HEAD 405 to GET Range, extracts HTTP metadata, and catches filename spoofing', async () => {
     const targetServer = createHttpServer((req, res) => {
       if (req.method === 'HEAD') {
@@ -335,7 +450,8 @@ describe('full analyzeLink integration against local HTTP, TLS, DNS, and RDAP', 
 
     try {
       const result = await analyzeLink(`http://127.0.0.1:${origin.port}/files/invoice.pdf`, {
-        enableRdap: false
+        enableHttpFetch: true,
+        enableDns: true
       })
 
       assert.equal(result.redirects.length, 2)
@@ -366,7 +482,8 @@ describe('full analyzeLink integration against local HTTP, TLS, DNS, and RDAP', 
 
     try {
       const result = await analyzeLink(`http://127.0.0.1:${port}/downloads/update.zip`, {
-        enableRdap: false
+        enableHttpFetch: true,
+        enableDns: true
       })
       assert.ok(
         result.indicators.some((i) => i.id === 'content-type-mismatch' && i.risk === 'medium')
@@ -390,11 +507,15 @@ describe('full analyzeLink integration against local HTTP, TLS, DNS, and RDAP', 
     const { port, close } = await listenHttp(server)
 
     try {
-      const loopResult = await analyzeLink(`http://127.0.0.1:${port}/loop-a`, { enableRdap: false })
+      const loopResult = await analyzeLink(`http://127.0.0.1:${port}/loop-a`, {
+        enableHttpFetch: true,
+        enableDns: true
+      })
       assert.ok(loopResult.indicators.some((i) => i.id === 'redirect-loop' && i.risk === 'high'))
 
       const schemeResult = await analyzeLink(`http://127.0.0.1:${port}/bad-redir`, {
-        enableRdap: false
+        enableHttpFetch: true,
+        enableDns: true
       })
       assert.equal(schemeResult.overallRisk, 'critical')
       assert.ok(schemeResult.indicators.some((i) => i.id === 'unsafe-redirect-scheme'))
@@ -432,7 +553,8 @@ describe('full analyzeLink integration against local HTTP, TLS, DNS, and RDAP', 
 
     try {
       const selfSignedRes = await analyzeLink(`https://127.0.0.1:${s1.port}/app.bin`, {
-        enableRdap: false
+        enableHttpFetch: true,
+        enableDns: true
       })
       assert.ok(selfSignedRes.ssl, 'should extract SslInfo from local TLS server')
       assert.equal(selfSignedRes.ssl?.selfSigned, true)
@@ -443,7 +565,8 @@ describe('full analyzeLink integration against local HTTP, TLS, DNS, and RDAP', 
       )
 
       const expiredRes = await analyzeLink(`https://127.0.0.1:${s2.port}/app.bin`, {
-        enableRdap: false
+        enableHttpFetch: true,
+        enableDns: true
       })
       assert.ok(expiredRes.ssl)
       assert.ok((expiredRes.ssl?.daysRemaining ?? 0) < 0)
@@ -471,7 +594,8 @@ describe('full analyzeLink integration against local HTTP, TLS, DNS, and RDAP', 
 
     try {
       const result = await analyzeLink(`https://127.0.0.1:${origin.port}/start`, {
-        enableRdap: false
+        enableHttpFetch: true,
+        enableDns: true
       })
       assert.ok(result.indicators.some((i) => i.id === 'protocol-downgrade' && i.risk === 'high'))
     } finally {
@@ -488,7 +612,7 @@ describe('full analyzeLink integration against local HTTP, TLS, DNS, and RDAP', 
 
     const ssrfResult = await analyzeLink('https://assets.example.org/file.bin', {
       timeoutMs: 300,
-      enableRdap: false,
+      enableDns: true,
       dnsResolver: ssrfDns
     })
     assert.deepEqual(ssrfResult.resolvedIps, ['172.16.10.5'])
@@ -509,16 +633,22 @@ describe('full analyzeLink integration against local HTTP, TLS, DNS, and RDAP', 
     })
     const failedResult = await analyzeLink('https://nonexistent.example.org/file.bin', {
       timeoutMs: 300,
-      enableRdap: false,
+      enableDns: true,
       dnsResolver: failingDns
     })
     assert.ok(failedResult.indicators.some((i) => i.id === 'dns-failure' && i.risk === 'high'))
   })
 
-  it('extracts RDAP domain age and flags newly registered domains', async () => {
+  it('extracts RDAP domain age, skips private hosting suffixes, and caps RDAP redirects', async () => {
     const fiveDaysAgo = new Date(Date.now() - 5 * 86_400_000).toISOString()
+    let rdapHits = 0
     const rdapServer = createHttpServer((req, res) => {
+      rdapHits += 1
       if (req.url === '/domain/fresh-phish.org') {
+        res.writeHead(302, { Location: '/registrar/fresh-phish.org' }).end()
+        return
+      }
+      if (req.url === '/registrar/fresh-phish.org') {
         res.writeHead(200, { 'Content-Type': 'application/rdap+json' }).end(
           JSON.stringify({
             status: ['client transfer prohibited'],
@@ -536,13 +666,27 @@ describe('full analyzeLink integration against local HTTP, TLS, DNS, and RDAP', 
         )
         return
       }
+      if (req.url?.startsWith('/domain/infinite-redir.org') || req.url?.startsWith('/hop/')) {
+        const currentHop = req.url.startsWith('/hop/') ? Number(req.url.slice(5)) : 0
+        res.writeHead(302, { Location: `/hop/${currentHop + 1}` }).end()
+        return
+      }
+      if (req.url === '/domain/github.io') {
+        res.writeHead(200, { 'Content-Type': 'application/rdap+json' }).end(
+          JSON.stringify({
+            events: [{ eventAction: 'registration', eventDate: '2013-01-01T00:00:00Z' }]
+          })
+        )
+        return
+      }
       res.writeHead(404).end()
     })
     const rdap = await listenHttp(rdapServer)
 
     try {
       const result = await analyzeLink('https://fresh-phish.org/file.bin', {
-        timeoutMs: 300,
+        timeoutMs: 500,
+        enableDns: true,
         enableRdap: true,
         rdapEndpoint: `http://127.0.0.1:${rdap.port}/domain`,
         dnsResolver: makeMockDns()
@@ -552,6 +696,29 @@ describe('full analyzeLink integration against local HTTP, TLS, DNS, and RDAP', 
       assert.ok(
         result.indicators.some((i) => i.id === 'newly-registered-domain' && i.risk === 'high')
       )
+
+      const hitsBeforeGh = rdapHits
+      const ghPages = await analyzeLink('https://attacker.github.io/payload.bin', {
+        timeoutMs: 500,
+        enableDns: true,
+        enableRdap: true,
+        rdapEndpoint: `http://127.0.0.1:${rdap.port}/domain`,
+        dnsResolver: makeMockDns()
+      })
+      assert.equal(rdapHits, hitsBeforeGh, '*.github.io must not look up github.io RDAP')
+      assert.equal(ghPages.domainIntel, null)
+      assert.ok(!ghPages.indicators.some((i) => i.id === 'established-domain'))
+
+      const hitsBeforeEndless = rdapHits
+      const endless = await analyzeLink('https://infinite-redir.org/file.bin', {
+        timeoutMs: 500,
+        enableDns: true,
+        enableRdap: true,
+        rdapEndpoint: `http://127.0.0.1:${rdap.port}/domain`,
+        dnsResolver: makeMockDns()
+      })
+      assert.equal(endless.domainIntel, null)
+      assert.ok(rdapHits - hitsBeforeEndless <= 6, 'RDAP redirects must stop at cap')
     } finally {
       await rdap.close()
     }
@@ -573,7 +740,10 @@ describe('full analyzeLink integration against local HTTP, TLS, DNS, and RDAP', 
     const { port, close } = await listenHttp(server)
 
     try {
-      const result = await analyzeLink(`http://127.0.0.1:${port}/go`, { enableRdap: false })
+      const result = await analyzeLink(`http://127.0.0.1:${port}/go`, {
+        enableHttpFetch: true,
+        enableDns: true
+      })
       assert.equal(result.overallRisk, 'critical')
       assert.ok(result.indicators.some((i) => i.id === 'header-extension-spoofing'))
     } finally {
@@ -581,7 +751,7 @@ describe('full analyzeLink integration against local HTTP, TLS, DNS, and RDAP', 
     }
   })
 
-  it('respects skipHttpFetch by performing URL, DNS, and RDAP checks without hitting origin HTTP/TLS', async () => {
+  it('respects skipHttpFetch by allowing opt-in URL and DNS checks without hitting origin HTTP/TLS', async () => {
     let hitCount = 0
     const server = createHttpServer((_req, res) => {
       hitCount += 1
@@ -592,7 +762,7 @@ describe('full analyzeLink integration against local HTTP, TLS, DNS, and RDAP', 
     try {
       const result = await analyzeLink(`http://127.0.0.1:${port}/single-use/invoice.pdf.exe`, {
         skipHttpFetch: true,
-        enableRdap: false
+        enableDns: true
       })
       assert.equal(hitCount, 0)
       assert.equal(result.httpMetadata, null)

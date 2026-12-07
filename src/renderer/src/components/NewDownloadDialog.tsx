@@ -1,4 +1,4 @@
-import type { LinkAnalysisResult } from '@shared/linkAnalysis'
+import type { LinkAnalysisOptions, LinkAnalysisResult } from '@shared/linkAnalysis'
 import type { ProbeResult, UsenetServer } from '@shared/types'
 import { cn } from 'cn'
 import {
@@ -156,10 +156,14 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
   const setNetworkPreference = useAppStore((store) => store.setNetworkPreference)
   const usage = useNetworkUsage(true)
   const formatSpeedLimit = useFormatSpeedLimit()
+  const linkSafetyEnabled = useAppStore((store) => store.linkSafetyEnabled)
+  const linkOnlineIntel = useAppStore((store) => store.linkOnlineIntel)
   const linkInput = useRef<HTMLInputElement>(null)
+  const analysisRunRef = useRef(0)
 
   const [probe, setProbe] = useState<ProbeState>({ status: 'idle' })
   const [linkAnalysis, setLinkAnalysis] = useState<LinkAnalysisState>({ status: 'idle' })
+  const [expandOnlinePanel, setExpandOnlinePanel] = useState(false)
   const [confirmHighRiskOpen, setConfirmHighRiskOpen] = useState(false)
   // Tracks deselections rather than selections, so a newly-detected interface starts selected.
   // Starts from the last download's pick: the networks it left out are saved as `off`.
@@ -196,11 +200,13 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
 
   useEffect(() => {
     const trimmed = url.trim()
+    const runId = ++analysisRunRef.current
     if (!trimmed) {
       // Resetting derived probe state when its trigger (the URL) is cleared.
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setProbe({ status: 'idle' })
       setLinkAnalysis({ status: 'idle' })
+      setExpandOnlinePanel(false)
       setConfirmHighRiskOpen(false)
       setFileNameOverride(null)
       setSkippedFiles([])
@@ -211,30 +217,47 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
     const { links: stacked, shownId: shown } = useAppStore.getState()
     const given = stacked.find((link) => link.id === shown)
     if (given && given.url !== trimmed) dropLink(given.id, false)
+    setExpandOnlinePanel(false)
     setConfirmHighRiskOpen(false)
     setFileNameOverride(null)
     setSkippedFiles([])
 
-    const analyzable = isAnalyzableLink(trimmed)
-    const preProbed = Boolean(given?.url === trimmed && given.probe)
-    if (preProbed && given?.probe) {
-      setProbe({ status: 'ready', result: given.probe })
+    const analyzable = linkSafetyEnabled && isAnalyzableLink(trimmed)
+    const runAnalysis = (
+      target: string,
+      probeResult: ProbeResult | null,
+      allowOnline: boolean
+    ): void => {
       if (!analyzable) {
         setLinkAnalysis({ status: 'idle' })
         return
       }
-      let stalePreProbed = false
+      const probeMeta = probeResult?.kind === 'http' ? probeResult.linkMetadata : undefined
+      const options: LinkAnalysisOptions = {
+        ...(probeMeta ? { probe: probeMeta } : {}),
+        enableDns: allowOnline,
+        enableRdap: allowOnline,
+        enableHttpFetch: false
+      }
       setLinkAnalysis({ status: 'analyzing' })
-      void window.plexo.analyzeLink(trimmed, { skipHttpFetch: true }).then(
+      void window.plexo.analyzeLink(target, options).then(
         (analysisResult) => {
-          if (!stalePreProbed) setLinkAnalysis({ status: 'done', result: analysisResult })
+          if (analysisRunRef.current !== runId) return
+          setLinkAnalysis({ status: 'done', result: analysisResult })
         },
         (error) => {
-          if (!stalePreProbed) setLinkAnalysis({ status: 'error', message: describeError(error) })
+          if (analysisRunRef.current !== runId) return
+          setLinkAnalysis({ status: 'error', message: describeError(error) })
         }
       )
+    }
+
+    const preProbed = Boolean(given?.url === trimmed && given.probe)
+    if (preProbed && given?.probe) {
+      setProbe({ status: 'ready', result: given.probe })
+      runAnalysis(trimmed, given.probe, linkOnlineIntel)
       return () => {
-        stalePreProbed = true
+        analysisRunRef.current += 1
       }
     }
 
@@ -254,33 +277,24 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
         (result) => {
           if (stale) return
           setProbe({ status: 'ready', result })
+          runAnalysis(trimmed, result, linkOnlineIntel)
         },
         (error) => {
           if (stale) return
           setProbe({ status: 'error', message: describeError(error) })
+          // Even when the probe cannot connect, check offline URL traits without extra network calls.
+          runAnalysis(trimmed, null, false)
         }
       )
-
-      if (analyzable) {
-        void window.plexo.analyzeLink(trimmed).then(
-          (analysisResult) => {
-            if (stale) return
-            setLinkAnalysis({ status: 'done', result: analysisResult })
-          },
-          (error) => {
-            if (stale) return
-            setLinkAnalysis({ status: 'error', message: describeError(error) })
-          }
-        )
-      }
     }, PROBE_DEBOUNCE_MS)
 
     return () => {
       stale = true
+      analysisRunRef.current += 1
       clearTimeout(timer)
       stopListening()
     }
-  }, [url, dropLink])
+  }, [url, dropLink, linkSafetyEnabled, linkOnlineIntel])
 
   const ready = probe.status === 'ready' ? probe.result : null
   const torrent = ready?.kind === 'torrent' ? ready.torrent : null
@@ -331,8 +345,13 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
         )
       : []
 
+  const requiresLinkAnalysis = linkSafetyEnabled && isAnalyzableLink(url.trim())
+  const waitingForLinkAnalysis =
+    requiresLinkAnalysis && (linkAnalysis.status === 'idle' || linkAnalysis.status === 'analyzing')
+
   const canStart =
     probe.status === 'ready' &&
+    !waitingForLinkAnalysis &&
     (!torrent || chosenFiles.length > 0) &&
     (!nzb || !!server) &&
     selectedInterfaceIds.length > 0 &&
@@ -341,7 +360,7 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
     !starting
   const startLabel = starting
     ? 'Starting'
-    : probe.status === 'probing'
+    : probe.status === 'probing' || waitingForLinkAnalysis
       ? 'Checking'
       : scheduledWait
         ? 'Add to scheduled queue'
@@ -484,12 +503,44 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
   }
 
   const isHighRiskLink =
+    requiresLinkAnalysis &&
     linkAnalysis.status === 'done' &&
     (linkAnalysis.result.overallRisk === 'high' || linkAnalysis.result.overallRisk === 'critical')
+  const isFailedLinkAnalysis = requiresLinkAnalysis && linkAnalysis.status === 'error'
+
+  const handleRunOnlineCheck = (): void => {
+    const trimmed = url.trim()
+    if (!trimmed || !linkSafetyEnabled || !isAnalyzableLink(trimmed)) return
+    const runId = ++analysisRunRef.current
+    const probeMeta =
+      probe.status === 'ready' && probe.result.kind === 'http'
+        ? probe.result.linkMetadata
+        : undefined
+    setConfirmHighRiskOpen(false)
+    setExpandOnlinePanel(true)
+    setLinkAnalysis({ status: 'analyzing' })
+    void window.plexo
+      .analyzeLink(trimmed, {
+        ...(probeMeta ? { probe: probeMeta } : {}),
+        enableDns: true,
+        enableRdap: true,
+        enableHttpFetch: !probeMeta && probe.status !== 'ready'
+      })
+      .then(
+        (analysisResult) => {
+          if (analysisRunRef.current !== runId) return
+          setLinkAnalysis({ status: 'done', result: analysisResult })
+        },
+        (error) => {
+          if (analysisRunRef.current !== runId) return
+          setLinkAnalysis({ status: 'error', message: describeError(error) })
+        }
+      )
+  }
 
   const handleStart = async (): Promise<void> => {
     if (probe.status !== 'ready' || !canStart) return
-    if (isHighRiskLink) {
+    if (isHighRiskLink || isFailedLinkAnalysis) {
       setConfirmHighRiskOpen(true)
       return
     }
@@ -642,7 +693,7 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
             </div>
           )}
 
-          {linkAnalysis.status === 'analyzing' && (
+          {requiresLinkAnalysis && linkAnalysis.status === 'analyzing' && (
             <div className="flex items-center gap-2 rounded-[9px] border border-border bg-[var(--bg-secondary)] px-3 py-2">
               <Shield className="h-4 w-4 animate-pulse text-muted-foreground" />
               <span className="animate-pulse text-[11px] font-medium text-muted-foreground">
@@ -650,13 +701,15 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
               </span>
             </div>
           )}
-          {linkAnalysis.status === 'done' && (
+          {requiresLinkAnalysis && linkAnalysis.status === 'done' && (
             <LinkAnalysisPanel
               key={`${linkAnalysis.result.url}-${linkAnalysis.result.analyzedAt}`}
               result={linkAnalysis.result}
+              defaultExpanded={expandOnlinePanel}
+              onRunOnlineCheck={handleRunOnlineCheck}
             />
           )}
-          {linkAnalysis.status === 'error' && (
+          {requiresLinkAnalysis && linkAnalysis.status === 'error' && (
             <div className="flex items-center gap-2 rounded-[9px] border border-amber-500/30 bg-amber-500/10 px-3 py-1.5">
               <Shield className="h-3.5 w-3.5 text-amber-500" />
               <span className="text-[10.5px] text-amber-600 dark:text-amber-400">
@@ -985,21 +1038,27 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              High-risk link detected (
-              {linkAnalysis.status === 'done'
-                ? linkAnalysis.result.overallRisk.toUpperCase()
-                : 'RISK'}
-              )
+              {isFailedLinkAnalysis
+                ? 'Link safety check failed'
+                : `High-risk link detected (${
+                    linkAnalysis.status === 'done'
+                      ? linkAnalysis.result.overallRisk.toUpperCase()
+                      : 'RISK'
+                  })`}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              OSINT analysis flagged potential threats on this URL before downloading:{' '}
-              {linkAnalysis.status === 'done'
-                ? linkAnalysis.result.indicators
-                    .filter((i) => i.risk === 'high' || i.risk === 'critical')
-                    .map((i) => i.label)
-                    .join('; ')
-                : ''}
-              . Start this download anyway?
+              {isFailedLinkAnalysis
+                ? `Could not finish checking this link (${
+                    linkAnalysis.status === 'error' ? linkAnalysis.message : 'unknown error'
+                  }). Start this download anyway?`
+                : `Link safety checks flagged potential threats on this URL before downloading: ${
+                    linkAnalysis.status === 'done'
+                      ? linkAnalysis.result.indicators
+                          .filter((i) => i.risk === 'high' || i.risk === 'critical')
+                          .map((i) => i.label)
+                          .join('; ')
+                      : ''
+                  }. Start this download anyway?`}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

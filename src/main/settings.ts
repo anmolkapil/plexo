@@ -240,6 +240,9 @@ function sanitizeSettings(parsed: unknown): AppSettings {
   if (themeSource === 'light' || themeSource === 'dark') settings.themeSource = themeSource
   if (typeof parsed.v1ErrorReporting === 'boolean')
     settings.v1ErrorReporting = parsed.v1ErrorReporting
+  if (typeof parsed.linkSafetyEnabled === 'boolean')
+    settings.linkSafetyEnabled = parsed.linkSafetyEnabled
+  if (typeof parsed.linkOnlineIntel === 'boolean') settings.linkOnlineIntel = parsed.linkOnlineIntel
   if (parsed.autoUpdate === false) settings.autoUpdate = false
   if (typeof destinationDir === 'string' && isAbsolute(destinationDir)) {
     settings.destinationDir = destinationDir

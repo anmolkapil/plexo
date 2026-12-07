@@ -88,6 +88,7 @@ export interface UrlMetadata {
   registrableDomain: string
   tld: string
   port: string | null
+  isPrivateSuffix?: boolean
   fileName: string | null
   fileExtension: string | null
   doubleExtension: string | null
@@ -100,6 +101,34 @@ export interface UrlMetadata {
   isTrustedHost: boolean
 }
 
+export interface LinkChecksPerformed {
+  url: boolean
+  headers: boolean
+  tls: boolean
+  dns: boolean
+  rdap: boolean
+}
+
+export interface ProbeLinkMetadata {
+  finalUrl: string
+  redirects: RedirectHop[]
+  httpMetadata: HttpMetadata | null
+  ssl: SslInfo | null
+}
+
+export interface LinkAnalysisOptions {
+  /** Reuse headers, redirects, and TLS summary already collected by probeUrl. */
+  probe?: ProbeLinkMetadata
+  /** Opt-in: query DNS records (A, AAAA, CNAME, NS, MX, TXT, _dmarc, PTR). Default: false. */
+  enableDns?: boolean
+  /** Opt-in: query public RDAP (e.g. rdap.org) for domain registration age. Default: false. */
+  enableRdap?: boolean
+  /** Opt-in: issue origin HEAD/GET + TLS requests when `probe` is absent. Default: false. */
+  enableHttpFetch?: boolean
+  /** Deprecated compatibility option: HTTP probes now default to false unless enableHttpFetch is true. */
+  skipHttpFetch?: boolean
+}
+
 export interface LinkAnalysisResult {
   /** The URL that was analyzed. */
   url: string
@@ -107,6 +136,8 @@ export interface LinkAnalysisResult {
   overallRisk: RiskLevel
   /** Normalized 0-100 risk score derived from indicators. */
   riskScore: number
+  /** Which analysis layers ran (offline URL/probe checks vs opt-in network queries). */
+  checks: LinkChecksPerformed
   /** Individual checks, each with its category, risk level, and explanation. */
   indicators: LinkIndicator[]
   /** Full redirect chain followed during analysis. */
@@ -200,14 +231,6 @@ export const TRUSTED_HOSTS = new Set([
   'static.crates.io',
   'rubygems.org',
   'repo1.maven.org',
-  'cloudflare.com',
-  'cdn.cloudflare.com',
-  'amazonaws.com',
-  's3.amazonaws.com',
-  'azureedge.net',
-  'blob.core.windows.net',
-  'akamaized.net',
-  'fastly.net',
   'archive.org'
 ])
 

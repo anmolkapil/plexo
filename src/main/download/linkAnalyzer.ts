@@ -1,7 +1,8 @@
 /**
- * OSINT-style link analyzer: inspects a URL for phishing, malicious, or suspicious traits
- * and extracts network/protocol metadata before Plexo commits to downloading from it.
- * Runs entirely in the main process using Node.js built-ins + public RDAP — no API keys required.
+ * Link safety analyzer: inspects a URL for phishing, malicious, or deceptive traits
+ * and extracts metadata before Plexo commits to downloading from it.
+ * Runs offline by default (using URL heuristics and metadata already fetched by `probeUrl`);
+ * DNS lookups, public RDAP queries, and active HTTP/TLS probes are strictly opt-in.
  */
 
 import {
@@ -31,7 +32,9 @@ import {
   type DnsMetadata,
   type DomainIntelMetadata,
   type HttpMetadata,
+  type LinkAnalysisOptions as SharedLinkAnalysisOptions,
   type LinkAnalysisResult,
+  type LinkChecksPerformed,
   type LinkIndicator,
   type RedirectHop,
   type RiskLevel,
@@ -39,9 +42,16 @@ import {
   type UrlMetadata
 } from '../../shared/linkAnalysis'
 import { parseContentDispositionFilename } from './contentDisposition'
-import { fileNameFromHeaders, headerValue, type HttpHeaders } from './httpHeaders'
+import {
+  buildSslInfoFromSocket,
+  extractHttpMetadata,
+  headerValue,
+  type HttpHeaders
+} from './httpHeaders'
+import { parseDomainInfo, type DomainSuffixInfo } from './publicSuffix'
 
 const MAX_REDIRECTS = 10
+const MAX_RDAP_REDIRECTS = 5
 const DEFAULT_TIMEOUT_MS = 8_000
 const DNS_TIMEOUT_MS = 4_000
 const RDAP_TIMEOUT_MS = 3_500
@@ -109,12 +119,10 @@ export interface DnsResolver {
   reverse(ip: string): Promise<string[]>
 }
 
-export interface LinkAnalysisOptions {
+export interface LinkAnalysisOptions extends SharedLinkAnalysisOptions {
   timeoutMs?: number
-  enableRdap?: boolean
   rdapEndpoint?: string
   dnsResolver?: DnsResolver
-  skipHttpFetch?: boolean
 }
 
 const defaultDnsResolver: DnsResolver = {
@@ -213,17 +221,9 @@ export function extractTld(hostname: string): string {
   return parts.length >= 2 ? `.${parts[parts.length - 1]}` : ''
 }
 
-/** Returns the effective registrable domain (last two labels, or three for co.uk-style suffixes). */
+/** Returns the effective registrable domain using Public Suffix List (PSL) semantics. */
 export function registrableDomain(hostname: string): string {
-  const clean = hostname.toLowerCase().replace(/\.$/, '')
-  if (!clean || isIpHost(clean)) return clean
-  const parts = clean.split('.')
-  if (parts.length <= 2) return clean
-  const secondLast = parts[parts.length - 2]
-  if (['co', 'com', 'org', 'net', 'gov', 'ac', 'edu'].includes(secondLast) && parts.length >= 3) {
-    return parts.slice(-3).join('.')
-  }
-  return parts.slice(-2).join('.')
+  return parseDomainInfo(hostname).registrableDomain
 }
 
 export function isTrustedHost(hostname: string): boolean {
@@ -343,11 +343,15 @@ function normalizeLeet(input: string): string {
 
 function findBrandImpersonation(
   hostname: string,
-  domain: string
+  domainInfo: DomainSuffixInfo
 ): { brand: string; mode: 'impersonation' | 'typosquatting' } | null {
   if (isTrustedHost(hostname) || isIpHost(hostname)) return null
 
-  const normalizedHost = normalizeLeet(hostname)
+  const domain = domainInfo.registrableDomain
+  const suffix = domainInfo.publicSuffix
+  const hostPrefix =
+    suffix && hostname.endsWith(`.${suffix}`) ? hostname.slice(0, -(suffix.length + 1)) : hostname
+  const normalizedHost = normalizeLeet(hostPrefix)
   const mainLabel = domain.split('.')[0] ?? ''
   const normalizedMainLabel = normalizeLeet(mainLabel)
 
@@ -356,7 +360,7 @@ function findBrandImpersonation(
       continue
     }
 
-    if (hostname.includes(entry.brand) || normalizedHost.includes(entry.brand)) {
+    if (hostPrefix.includes(entry.brand) || normalizedHost.includes(entry.brand)) {
       return { brand: entry.brand, mode: 'impersonation' }
     }
 
@@ -381,6 +385,7 @@ function hasMixedUnicodeScripts(text: string): boolean {
 
 export function parseUrlMetadata(url: URL, rawUrl: string): UrlMetadata {
   const hostname = url.hostname.toLowerCase()
+  const domainInfo = parseDomainInfo(hostname)
   const rawAuthorityHost = extractRawAuthorityHost(rawUrl)
   const unicode = domainToUnicode(hostname)
   const unicodeHostname = unicode && unicode !== hostname ? unicode : null
@@ -401,9 +406,10 @@ export function parseUrlMetadata(url: URL, rawUrl: string): UrlMetadata {
     scheme: url.protocol.replace(/:$/, '').toLowerCase(),
     hostname,
     unicodeHostname,
-    registrableDomain: registrableDomain(hostname),
+    registrableDomain: domainInfo.registrableDomain,
     tld: extractTld(hostname),
     port: url.port || null,
+    isPrivateSuffix: domainInfo.isPrivateSuffix,
     fileName,
     fileExtension: ext,
     doubleExtension: doubleExt,
@@ -523,7 +529,8 @@ export function analyzeUrlStructure(url: URL, rawUrl: string, meta: UrlMetadata)
     })
   }
 
-  const brandMatch = findBrandImpersonation(hostname, meta.registrableDomain)
+  const domainInfo = parseDomainInfo(hostname)
+  const brandMatch = findBrandImpersonation(hostname, domainInfo)
   if (brandMatch) {
     indicators.push({
       id: 'brand-impersonation',
@@ -627,48 +634,6 @@ export function analyzeUrlStructure(url: URL, rawUrl: string, meta: UrlMetadata)
 
 // ─── SSL / TLS inspection ─────────────────────────────────────────────────────
 
-function parseAltNames(rawAltName: string | undefined): string[] {
-  if (!rawAltName) return []
-  return rawAltName
-    .split(',')
-    .map((entry) => entry.trim().replace(/^(?:DNS|IP Address):/i, ''))
-    .filter(Boolean)
-}
-
-function buildSslInfoFromSocket(socket: TLSSocket): SslInfo | null {
-  try {
-    const cert = socket.getPeerCertificate()
-    if (!cert || !cert.subject) return null
-    const validTo = new Date(cert.valid_to)
-    const daysRemaining = Number.isNaN(validTo.getTime())
-      ? 0
-      : Math.floor((validTo.getTime() - Date.now()) / (1000 * 60 * 60 * 24))
-    const pickFirst = (value: string | string[] | undefined): string | undefined =>
-      Array.isArray(value) ? value[0] : value
-    const issuerCN = pickFirst(cert.issuer?.CN) || pickFirst(cert.issuer?.O) || 'Unknown'
-    const subjectCN = pickFirst(cert.subject?.CN) || pickFirst(cert.subject?.O) || 'Unknown'
-    const authError = socket.authorizationError ? String(socket.authorizationError) : null
-    const selfSigned =
-      issuerCN === subjectCN || Boolean(authError && /SELF_SIGNED_CERT/i.test(authError))
-
-    return {
-      issuer: issuerCN,
-      subject: subjectCN,
-      subjectAltNames: parseAltNames(cert.subjectaltname),
-      validFrom: cert.valid_from,
-      validTo: cert.valid_to,
-      daysRemaining,
-      selfSigned,
-      trusted: socket.authorized,
-      authorizationError: authError,
-      protocol: socket.getProtocol() || 'unknown',
-      fingerprint256: cert.fingerprint256 || null
-    }
-  } catch {
-    return null
-  }
-}
-
 function inspectSsl(url: URL, timeoutMs: number): Promise<SslInfo | null> {
   if (url.protocol !== 'https:') return Promise.resolve(null)
   return new Promise((resolve) => {
@@ -680,7 +645,6 @@ function inspectSsl(url: URL, timeoutMs: number): Promise<SslInfo | null> {
         port: url.port || 443,
         path: `${url.pathname}${url.search}` || '/',
         servername: isIpHost(url.hostname) ? undefined : hostname,
-        headers: { 'User-Agent': 'Plexo/1.0 LinkAnalyzer' },
         rejectUnauthorized: false // Needed so we can inspect expired/self-signed certs
       },
       (res) => {
@@ -700,55 +664,6 @@ function inspectSsl(url: URL, timeoutMs: number): Promise<SslInfo | null> {
 
 // ─── HTTP metadata + redirect chain tracing ──────────────────────────────────
 
-function detectCdnProvider(headers: HttpHeaders): string | null {
-  if (headerValue(headers, 'cf-ray')) return 'Cloudflare'
-  if (headerValue(headers, 'x-amz-cf-id')) return 'AWS CloudFront'
-  if (headerValue(headers, 'x-amz-request-id')) return 'AWS S3'
-  if (headerValue(headers, 'x-github-request-id')) return 'GitHub CDN'
-  if (headerValue(headers, 'x-vercel-id')) return 'Vercel'
-  if (headerValue(headers, 'x-azure-ref')) return 'Azure Front Door'
-  if (headerValue(headers, 'x-fastly-request-id')) return 'Fastly'
-  const server = (headerValue(headers, 'server') ?? '').toLowerCase()
-  if (server.includes('cloudflare')) return 'Cloudflare'
-  if (server.includes('cloudfront')) return 'AWS CloudFront'
-  if (server.includes('akamai')) return 'Akamai'
-  return null
-}
-
-function extractHttpMetadata(
-  statusCode: number,
-  headers: HttpHeaders,
-  finalUrl: URL
-): HttpMetadata {
-  const rawLen = headerValue(headers, 'content-length')
-  const parsedLen = rawLen !== undefined && /^\d+$/.test(rawLen) ? Number(rawLen) : null
-  const contentDisposition = headerValue(headers, 'content-disposition') ?? null
-  const fileName = contentDisposition
-    ? (parseContentDispositionFilename(contentDisposition) ??
-      fileNameFromHeaders(headers, finalUrl))
-    : fileNameFromHeaders(headers, finalUrl)
-
-  return {
-    statusCode,
-    server: headerValue(headers, 'server') ?? null,
-    contentType: headerValue(headers, 'content-type') ?? null,
-    contentLength: parsedLen,
-    contentDisposition,
-    fileName,
-    etag: headerValue(headers, 'etag') ?? null,
-    lastModified: headerValue(headers, 'last-modified') ?? null,
-    poweredBy: headerValue(headers, 'x-powered-by') ?? null,
-    cdnProvider: detectCdnProvider(headers),
-    securityHeaders: {
-      hsts: Boolean(headerValue(headers, 'strict-transport-security')),
-      csp: Boolean(headerValue(headers, 'content-security-policy')),
-      xContentTypeOptions:
-        (headerValue(headers, 'x-content-type-options') ?? '').toLowerCase() === 'nosniff',
-      xFrameOptions: Boolean(headerValue(headers, 'x-frame-options'))
-    }
-  }
-}
-
 interface HttpTraceResult {
   hops: RedirectHop[]
   finalUrl: URL
@@ -766,7 +681,7 @@ function sendSingleProbe(
 ): Promise<{ statusCode: number; headers: HttpHeaders; ssl: SslInfo | null }> {
   return new Promise((resolve, reject) => {
     const hostname = current.hostname.replace(/^\[|\]$/g, '')
-    const headers: Record<string, string> = { 'User-Agent': 'Plexo/1.0 LinkAnalyzer' }
+    const headers: Record<string, string> = {}
     if (method === 'GET') headers['Range'] = 'bytes=0-0'
 
     const options = {
@@ -1316,7 +1231,14 @@ function extractRegistrarName(rdap: RdapResponse): string | null {
   return null
 }
 
-async function fetchJsonWithTimeout(url: URL, timeoutMs: number): Promise<unknown> {
+async function fetchJsonWithTimeout(
+  url: URL,
+  timeoutMs: number,
+  redirectsLeft = MAX_RDAP_REDIRECTS,
+  visited: Set<string> = new Set([url.toString()]),
+  deadline = Date.now() + timeoutMs
+): Promise<unknown> {
+  const remainingMs = Math.max(1, deadline - Date.now())
   return new Promise((resolve, reject) => {
     const requester = url.protocol === 'https:' ? httpsRequest : httpRequest
     const req = requester(
@@ -1326,23 +1248,36 @@ async function fetchJsonWithTimeout(url: URL, timeoutMs: number): Promise<unknow
         port: url.port || undefined,
         path: `${url.pathname}${url.search}`,
         headers: {
-          Accept: 'application/rdap+json, application/json',
-          'User-Agent': 'Plexo/1.0 LinkAnalyzer'
+          Accept: 'application/rdap+json, application/json'
         }
       },
       (res) => {
         if ((res.statusCode ?? 0) >= 300 && (res.statusCode ?? 0) < 400 && res.headers.location) {
           res.resume()
-          try {
-            const next = new URL(res.headers.location, url)
-            if (next.protocol === 'http:' || next.protocol === 'https:') {
-              fetchJsonWithTimeout(next, timeoutMs).then(resolve, reject)
-              return
-            }
-          } catch {
-            // Fall through to reject
+          if (redirectsLeft <= 0) {
+            reject(new Error('Too many RDAP redirects'))
+            return
           }
-          reject(new Error('Invalid RDAP redirect'))
+          let next: URL
+          try {
+            next = new URL(res.headers.location, url)
+          } catch {
+            reject(new Error('Invalid RDAP redirect'))
+            return
+          }
+          if (next.protocol !== 'http:' && next.protocol !== 'https:') {
+            reject(new Error('Invalid RDAP redirect'))
+            return
+          }
+          if (visited.has(next.toString())) {
+            reject(new Error('RDAP redirect loop'))
+            return
+          }
+          visited.add(next.toString())
+          fetchJsonWithTimeout(next, timeoutMs, redirectsLeft - 1, visited, deadline).then(
+            resolve,
+            reject
+          )
           return
         }
         if ((res.statusCode ?? 0) < 200 || (res.statusCode ?? 0) >= 300) {
@@ -1371,7 +1306,7 @@ async function fetchJsonWithTimeout(url: URL, timeoutMs: number): Promise<unknow
       }
     )
     req.on('error', reject)
-    req.setTimeout(timeoutMs, () => {
+    req.setTimeout(remainingMs, () => {
       req.destroy(new Error('RDAP timed out'))
     })
     req.end()
@@ -1380,10 +1315,11 @@ async function fetchJsonWithTimeout(url: URL, timeoutMs: number): Promise<unknow
 
 async function fetchDomainIntel(
   domain: string,
-  options: LinkAnalysisOptions
+  options: LinkAnalysisOptions,
+  isPrivateSuffix = false
 ): Promise<DomainIntelMetadata | null> {
-  if (options.enableRdap === false) return null
-  if (!domain || isIpHost(domain) || isLocalHostname(domain)) return null
+  if (options.enableRdap !== true) return null
+  if (!domain || isPrivateSuffix || isIpHost(domain) || isLocalHostname(domain)) return null
 
   const base = (options.rdapEndpoint ?? 'https://rdap.org/domain').replace(/\/+$/, '')
   try {
@@ -1497,10 +1433,18 @@ export async function analyzeLink(
       detail: `Plexo only downloads over http: or https:. Schemes like "${urlMetadata.scheme}:" can trigger scripts or local file access.`,
       risk: 'critical'
     }
+    const checks: LinkChecksPerformed = {
+      url: true,
+      headers: false,
+      tls: false,
+      dns: false,
+      rdap: false
+    }
     return {
       url: trimmed,
       overallRisk: 'critical',
       riskScore: 95,
+      checks,
       indicators: [indicator],
       redirects: [],
       ssl: null,
@@ -1515,6 +1459,10 @@ export async function analyzeLink(
     }
   }
 
+  const useHttpFetch = options.enableHttpFetch === true && !options.skipHttpFetch && !options.probe
+  const useDns = options.enableDns === true
+  const useRdap = options.enableRdap === true
+
   const emptyTrace: HttpTraceResult = {
     hops: [],
     finalUrl: url,
@@ -1525,16 +1473,52 @@ export async function analyzeLink(
     traceError: null
   }
 
+  const probeTrace: HttpTraceResult | null = options.probe
+    ? (() => {
+        let parsedFinal = url
+        try {
+          parsedFinal = new URL(options.probe.finalUrl)
+        } catch {
+          parsedFinal = url
+        }
+        return {
+          hops: options.probe.redirects,
+          finalUrl: parsedFinal,
+          httpMetadata: options.probe.httpMetadata,
+          sslFromTrace: options.probe.ssl,
+          redirectLoop: false,
+          unsafeRedirectScheme: null,
+          traceError: null
+        }
+      })()
+    : null
+
+  const targetUrl = probeTrace ? probeTrace.finalUrl : url
+  const targetUrlStr = targetUrl.toString()
+  const targetUrlMetadata =
+    probeTrace && targetUrlStr !== trimmed ? parseUrlMetadata(targetUrl, targetUrlStr) : urlMetadata
+  const canQueryRdap = useRdap && !targetUrlMetadata.isPrivateSuffix
+
   const [traceOutcome, dnsOutcome, rdapOutcome] = await Promise.all([
-    options.skipHttpFetch
-      ? Promise.resolve(emptyTrace)
-      : traceRedirectsAndHeaders(trimmed, timeoutMs),
-    collectDnsMetadata(url.hostname, urlMetadata.registrableDomain, resolver),
-    fetchDomainIntel(urlMetadata.registrableDomain, options)
+    probeTrace
+      ? Promise.resolve(probeTrace)
+      : useHttpFetch
+        ? traceRedirectsAndHeaders(trimmed, timeoutMs)
+        : Promise.resolve(emptyTrace),
+    useDns
+      ? collectDnsMetadata(targetUrl.hostname, targetUrlMetadata.registrableDomain, resolver)
+      : Promise.resolve({ ips: [], dns: emptyDnsMetadata() }),
+    canQueryRdap
+      ? fetchDomainIntel(
+          targetUrlMetadata.registrableDomain,
+          options,
+          Boolean(targetUrlMetadata.isPrivateSuffix)
+        )
+      : Promise.resolve(null)
   ])
 
   let sslInfo: SslInfo | null = traceOutcome.sslFromTrace
-  if (!options.skipHttpFetch && !sslInfo && traceOutcome.finalUrl.protocol === 'https:') {
+  if (useHttpFetch && !sslInfo && traceOutcome.finalUrl.protocol === 'https:') {
     sslInfo = await inspectSsl(traceOutcome.finalUrl, timeoutMs)
   }
 
@@ -1548,21 +1532,26 @@ export async function analyzeLink(
       ? analyzeUrlStructure(traceOutcome.finalUrl, finalUrlStr, finalUrlMetadata)
       : []
 
+  const hasHeaderChecks = useHttpFetch || Boolean(probeTrace?.httpMetadata)
+  const hasTlsChecks = useHttpFetch || sslInfo !== null
+
   const combinedRawIndicators: LinkIndicator[] = [
     ...initialStructIndicators,
     ...finalStructIndicators.filter(
       (ind) => !initialStructIndicators.some((existing) => existing.id === ind.id)
     ),
-    ...analyzeRedirects(traceOutcome, url),
-    ...analyzeHttpMetadata(
-      traceOutcome.httpMetadata,
-      urlMetadata,
-      finalUrlMetadata,
-      traceOutcome.traceError
-    ),
-    ...(options.skipHttpFetch ? [] : analyzeSsl(sslInfo, traceOutcome.finalUrl)),
-    ...analyzeDns(dnsOutcome.ips, dnsOutcome.dns, url.hostname),
-    ...analyzeDomainIntel(rdapOutcome)
+    ...(useHttpFetch || probeTrace ? analyzeRedirects(traceOutcome, url) : []),
+    ...(hasHeaderChecks
+      ? analyzeHttpMetadata(
+          traceOutcome.httpMetadata,
+          urlMetadata,
+          finalUrlMetadata,
+          traceOutcome.traceError
+        )
+      : []),
+    ...(hasTlsChecks ? analyzeSsl(sslInfo, traceOutcome.finalUrl) : []),
+    ...(useDns ? analyzeDns(dnsOutcome.ips, dnsOutcome.dns, targetUrl.hostname) : []),
+    ...(canQueryRdap ? analyzeDomainIntel(rdapOutcome) : [])
   ]
   const indicators = combinedRawIndicators
 
@@ -1573,6 +1562,13 @@ export async function analyzeLink(
     url: trimmed,
     overallRisk,
     riskScore: computeRiskScore(indicators),
+    checks: {
+      url: true,
+      headers: hasHeaderChecks,
+      tls: hasTlsChecks,
+      dns: useDns,
+      rdap: canQueryRdap
+    },
     indicators,
     redirects: traceOutcome.hops,
     ssl: sslInfo,
@@ -1581,7 +1577,7 @@ export async function analyzeLink(
     dns: dnsOutcome.dns,
     httpMetadata: traceOutcome.httpMetadata,
     domainIntel: rdapOutcome,
-    finalUrl: traceOutcome.finalUrl.toString(),
+    finalUrl: finalUrlStr,
     analyzedAt: new Date().toISOString(),
     durationMs: Date.now() - startTime
   }

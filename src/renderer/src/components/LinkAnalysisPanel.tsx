@@ -25,6 +25,7 @@ import {
 } from 'lucide-react'
 import { useState } from 'react'
 import { formatBytes } from '../utils/format'
+import { Button } from './ui/button'
 
 const RISK_CONFIG: Record<
   RiskLevel,
@@ -439,11 +440,17 @@ function RiskBar({ risk }: { risk: RiskLevel }): React.JSX.Element {
 
 interface LinkAnalysisPanelProps {
   result: LinkAnalysisResult
+  defaultExpanded?: boolean
+  onRunOnlineCheck?: () => void
 }
 
-export function LinkAnalysisPanel({ result }: LinkAnalysisPanelProps): React.JSX.Element {
+export function LinkAnalysisPanel({
+  result,
+  defaultExpanded = false,
+  onRunOnlineCheck
+}: LinkAnalysisPanelProps): React.JSX.Element {
   const [expanded, setExpanded] = useState(
-    result.overallRisk === 'high' || result.overallRisk === 'critical'
+    defaultExpanded || result.overallRisk === 'high' || result.overallRisk === 'critical'
   )
   const config = RISK_CONFIG[result.overallRisk]
   const Icon = config.icon
@@ -460,9 +467,16 @@ export function LinkAnalysisPanel({ result }: LinkAnalysisPanelProps): React.JSX
     (i) => i.risk === 'high' || i.risk === 'critical'
   ).length
 
+  const isOfflineOnly = !result.checks.dns && !result.checks.rdap
+  const canQueryOnline =
+    isOfflineOnly &&
+    Boolean(onRunOnlineCheck) &&
+    (result.urlMetadata.scheme === 'http' || result.urlMetadata.scheme === 'https')
+
   const summaryBits = [
     result.ssl ? `${result.ssl.protocol}` : result.urlMetadata.scheme.toUpperCase(),
-    result.httpMetadata?.cdnProvider ?? result.httpMetadata?.server ?? null
+    result.httpMetadata?.cdnProvider ?? result.httpMetadata?.server ?? null,
+    isOfflineOnly ? 'Offline check' : null
   ].filter(Boolean)
 
   return (
@@ -539,6 +553,22 @@ export function LinkAnalysisPanel({ result }: LinkAnalysisPanelProps): React.JSX
           <DnsSection result={result} />
           <DomainIntelSection result={result} />
           <RedirectSection result={result} />
+          {canQueryOnline && (
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-background/60 px-2.5 py-2 text-[10.5px]">
+              <span className="text-muted-foreground">
+                DNS records and rdap.org domain age weren’t queried to keep links private.
+              </span>
+              <Button
+                type="button"
+                variant="secondary"
+                size="xs"
+                className="shrink-0"
+                onClick={onRunOnlineCheck}
+              >
+                Check DNS &amp; RDAP
+              </Button>
+            </div>
+          )}
         </div>
       )}
     </div>

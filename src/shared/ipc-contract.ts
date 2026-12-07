@@ -1,4 +1,4 @@
-import type { LinkAnalysisResult } from './linkAnalysis'
+import type { LinkAnalysisOptions, LinkAnalysisResult } from './linkAnalysis'
 import type {
   AppSettings,
   DownloadUpdate,
@@ -29,7 +29,7 @@ export interface IpcContract {
   updateSettings: { args: [patch: AppSettings]; result: void }
   probeUrl: { args: [url: string]; result: ProbeResult }
   analyzeLink: {
-    args: [url: string, options?: { skipHttpFetch?: boolean }]
+    args: [url: string, options?: LinkAnalysisOptions]
     result: LinkAnalysisResult
   }
   chooseDestinationFolder: { args: [defaultPath: string]; result: string | null }

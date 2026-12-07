@@ -26,6 +26,8 @@ export type View = { name: 'list' } | { name: 'download'; id: string }
 
 interface AppStore {
   v1ErrorReporting?: boolean
+  linkSafetyEnabled: boolean
+  linkOnlineIntel: boolean
   interfaces: NetworkInterfaceInfo[]
   interfacesStatus: LoadStatus
   interfacesError: string | null
@@ -104,6 +106,8 @@ interface AppStore {
   setSlowMode: (on: boolean) => void
   setSlowModeSpeed: (bytesPerSec: number) => void
   setSpeedUnit: (unit: SpeedUnit) => void
+  setLinkSafetyEnabled: (enabled: boolean) => void
+  setLinkOnlineIntel: (enabled: boolean) => void
   /** Pinned default destination folder. When set, new downloads start here rather than
    * remembering one-off folder changes. */
   defaultDestinationDir?: string
@@ -139,6 +143,8 @@ const letGo = new Set<string>()
 
 export const useAppStore = create<AppStore>((set, get) => ({
   v1ErrorReporting: initial.v1ErrorReporting,
+  linkSafetyEnabled: initial.linkSafetyEnabled !== false,
+  linkOnlineIntel: initial.linkOnlineIntel === true,
   interfaces: [],
   interfacesStatus: 'idle',
   interfacesError: null,
@@ -328,6 +334,16 @@ export const useAppStore = create<AppStore>((set, get) => ({
   setSpeedUnit: (speedUnit) => {
     set({ speedUnit })
     persist({ speedUnit })
+  },
+
+  setLinkSafetyEnabled: (linkSafetyEnabled) => {
+    set({ linkSafetyEnabled })
+    persist({ linkSafetyEnabled })
+  },
+
+  setLinkOnlineIntel: (linkOnlineIntel) => {
+    set({ linkOnlineIntel })
+    persist({ linkOnlineIntel })
   },
 
   setDraftUrl: (draftUrl) => set({ draftUrl }),

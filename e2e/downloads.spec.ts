@@ -552,17 +552,13 @@ test.describe('the download page', () => {
       await expect(page.locator('.navlinks [aria-current="location"]')).toHaveCount(0)
       await page
         .locator('#downloads')
-        .evaluate((section) => section.scrollIntoView({ block: 'start', behavior: 'instant' }))
+        .evaluate((section) => section.scrollIntoView({ block: 'start' }))
       await expect(currentLink('downloads')).toHaveAttribute('aria-current', 'location')
 
-      await page
-        .locator('#faq')
-        .evaluate((section) => section.scrollIntoView({ block: 'start', behavior: 'instant' }))
+      await page.locator('#faq').evaluate((section) => section.scrollIntoView({ block: 'start' }))
       await expect(currentLink('faq')).toHaveAttribute('aria-current', 'location')
 
-      await page.evaluate(() =>
-        window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'instant' })
-      )
+      await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
       await expect(currentLink('support')).toHaveAttribute('aria-current', 'location')
     } finally {
       await close()

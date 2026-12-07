@@ -1,11 +1,19 @@
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { basename, isAbsolute } from 'node:path'
+import type { TLSSocket } from 'node:tls'
 import { URL } from 'node:url'
+import type { ProbeLinkMetadata, RedirectHop, SslInfo } from '../../shared/linkAnalysis'
 import type { BrowserContext, ProbeResult } from '../../shared/types'
 import { testKnobs } from '../testKnobs'
 import { requestHeaders } from './browserContext'
-import { fileNameFromHeaders, headerValue, type HttpHeaders } from './httpHeaders'
+import {
+  buildSslInfoFromSocket,
+  extractHttpMetadata,
+  fileNameFromHeaders,
+  headerValue,
+  type HttpHeaders
+} from './httpHeaders'
 import { describeNzb, downloadNzbFile, indexerError, readNzbFile, sniffXml } from './nzb/nzbFile'
 import { USENET_OFF, usenetEnabled } from './nzb/usenetServer'
 import { normalizeEtag } from './fileVersion'
@@ -29,6 +37,7 @@ const PROBE_RANGE_END = 1023
 interface ProbeResponse {
   statusCode: number
   headers: HttpHeaders
+  ssl: SslInfo | null
 }
 
 /** GET with a small range: cheaper than fetching the body, and unlike HEAD it also tells us (via
@@ -56,8 +65,10 @@ function requestFirstBytes(
       },
       (res) => {
         clearTimeout(timer)
+        const ssl =
+          url.protocol === 'https:' ? buildSslInfoFromSocket(res.socket as TLSSocket) : null
         res.destroy()
-        resolve({ statusCode: res.statusCode ?? 0, headers: res.headers as HttpHeaders })
+        resolve({ statusCode: res.statusCode ?? 0, headers: res.headers as HttpHeaders, ssl })
       }
     )
     const timer = setTimeout(
@@ -75,9 +86,16 @@ function requestFirstBytes(
 async function requestFollowingRedirects(
   rawUrl: string,
   browser: BrowserContext | undefined
-): Promise<{ current: URL; response: ProbeResponse | null }> {
+): Promise<{
+  current: URL
+  response: ProbeResponse | null
+  hops: RedirectHop[]
+  ssl: SslInfo | null
+}> {
   let current = new URL(rawUrl)
   let response: ProbeResponse | null = null
+  const hops: RedirectHop[] = []
+  let lastSsl: SslInfo | null = null
   const deadline = Date.now() + PROBE_TIMEOUT_MS
 
   for (let redirect = 0; redirect <= MAX_REDIRECTS; redirect += 1) {
@@ -90,6 +108,8 @@ async function requestFollowingRedirects(
       ranged = false
       response = await requestFirstBytes(current, deadline, browser, ranged)
     }
+    if (response.ssl) lastSsl = response.ssl
+    hops.push({ url: current.toString(), statusCode: response.statusCode })
     if (response.statusCode >= 300 && response.statusCode < 400) {
       const location = headerValue(response.headers, 'location')
       if (!location) break
@@ -102,7 +122,7 @@ async function requestFollowingRedirects(
     break
   }
 
-  return { current, response }
+  return { current, response, hops, ssl: lastSsl }
 }
 
 /** Whether the server labels each byte range with an ETag of its own (pCloud does, #156): then
@@ -165,7 +185,14 @@ export async function probeUrl(rawUrl: string, browser?: BrowserContext): Promis
     return describeNzb(await readNzbFile(rawUrl), rawUrl, basename(rawUrl))
   }
 
-  const { current, response } = await requestFollowingRedirects(rawUrl, browser)
+  const { current, response, hops, ssl } = await requestFollowingRedirects(rawUrl, browser)
+
+  const linkMetadata = (res: ProbeResponse): ProbeLinkMetadata => ({
+    finalUrl: current.toString(),
+    redirects: hops,
+    httpMetadata: extractHttpMetadata(res.statusCode, res.headers, current),
+    ssl
+  })
 
   // An empty file can't satisfy a request for its first bytes: the server answers 416 and gives
   // the size as `bytes */0`. That's a valid, empty download, not an error.
@@ -182,7 +209,8 @@ export async function probeUrl(rawUrl: string, browser?: BrowserContext): Promis
       suggestedFileName: fileNameFromHeaders(response.headers, current),
       contentType: headerValue(response.headers, 'content-type') ?? null,
       etag: headerValue(response.headers, 'etag') ?? null,
-      lastModified: headerValue(response.headers, 'last-modified') ?? null
+      lastModified: headerValue(response.headers, 'last-modified') ?? null,
+      linkMetadata: linkMetadata(response)
     }
   }
 
@@ -266,6 +294,7 @@ export async function probeUrl(rawUrl: string, browser?: BrowserContext): Promis
     suggestedFileName,
     contentType: headerValue(response.headers, 'content-type') ?? null,
     etag: perRange ? null : (headerValue(response.headers, 'etag') ?? null),
-    lastModified: headerValue(response.headers, 'last-modified') ?? null
+    lastModified: headerValue(response.headers, 'last-modified') ?? null,
+    linkMetadata: linkMetadata(response)
   }
 }
