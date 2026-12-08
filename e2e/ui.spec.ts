@@ -346,7 +346,8 @@ test.describe('UI journeys @smoke', () => {
 
     link = await plexo.newDownload()
     await link.fill(origin.url())
-    await plexo.expectNextDownload(origin.sha256)
+    // No folder picked this time, so the redownload lands in the category folder (.bin → Programs).
+    await plexo.expectNextDownload(origin.sha256, join(dirs.dest, 'Plexo', 'Programs'))
     await page.getByRole('button', { name: 'Download' }).click({ timeout: 5000 })
     await plexo.waitForStatus('completed')
   })
