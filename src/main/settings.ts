@@ -241,6 +241,8 @@ function sanitizeSettings(parsed: unknown): AppSettings {
   if (typeof parsed.v1ErrorReporting === 'boolean')
     settings.v1ErrorReporting = parsed.v1ErrorReporting
   if (parsed.autoUpdate === false) settings.autoUpdate = false
+  if (typeof parsed.categorizeDownloads === 'boolean')
+    settings.categorizeDownloads = parsed.categorizeDownloads
   if (typeof destinationDir === 'string' && isAbsolute(destinationDir)) {
     settings.destinationDir = destinationDir
   }

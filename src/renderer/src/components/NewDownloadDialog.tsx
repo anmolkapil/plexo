@@ -1,4 +1,5 @@
 import type { ProbeResult, UsenetServer } from '@shared/types'
+import { categoryDirectory, downloadCategory } from '@shared/downloadCategories'
 import { cn } from 'cn'
 import {
   AlertTriangle,
@@ -116,8 +117,9 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
   const position = shownLink ? links.indexOf(shownLink) : -1
   const storeDestinationDir = useAppStore((store) => store.destinationDir)
   const defaultDestinationDir = useAppStore((store) => store.defaultDestinationDir)
+  const categorizeDownloads = useAppStore((store) => store.categorizeDownloads)
+  const setCategorizeDownloads = useAppStore((store) => store.setCategorizeDownloads)
   const [oneOffDestinationDir, setOneOffDestinationDir] = useState<string | null>(null)
-  const destinationDir = oneOffDestinationDir ?? storeDestinationDir
   const full = useAppStore(
     (store) =>
       Object.values(store.downloads).filter((download) => download.status === 'downloading')
@@ -148,7 +150,6 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
   // The news server, for an NZB: undefined until it has been asked for, null when there's none.
   const [server, setServer] = useState<UsenetServer | null | undefined>(undefined)
   const [serverOpen, setServerOpen] = useState(false)
-  const freeSpace = useFreeSpace(destinationDir)
 
   // Opened with nothing in it: a link on the clipboard is most likely what it's for, as download
   // managers have long assumed. Anything else on the clipboard is left alone.
@@ -217,6 +218,18 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
   const ready = probe.status === 'ready' ? probe.result : null
   const torrent = ready?.kind === 'torrent' ? ready.torrent : null
   const nzb = ready?.kind === 'nzb' ? ready.nzb : null
+  const fileName = ready ? (fileNameOverride ?? ready.suggestedFileName) : ''
+  const category =
+    ready?.kind === 'http' && categorizeDownloads
+      ? downloadCategory(fileName.trim() || ready.suggestedFileName)
+      : undefined
+  const destinationDir =
+    oneOffDestinationDir ??
+    (category
+      ? categoryDirectory(storeDestinationDir, category, window.plexo.platform)
+      : storeDestinationDir)
+  // The category folder may not exist yet; check its existing parent on the same drive.
+  const freeSpace = useFreeSpace(oneOffDestinationDir ?? storeDestinationDir)
 
   // Asked for once an NZB turns up: no other download needs it.
   const wantsServer = nzb !== null && server === undefined
@@ -320,9 +333,8 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
   const handleBrowse = async (): Promise<void> => {
     const chosen = await window.plexo.chooseDestinationFolder(destinationDir)
     if (chosen) {
-      if (defaultDestinationDir) {
-        setOneOffDestinationDir(chosen)
-      } else {
+      setOneOffDestinationDir(chosen)
+      if (!defaultDestinationDir) {
         useAppStore.getState().setDestinationDir(chosen)
       }
     }
@@ -414,8 +426,6 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
       setStarting(false)
     }
   }
-
-  const fileName = ready ? (fileNameOverride ?? ready.suggestedFileName) : ''
 
   return (
     <form
@@ -646,6 +656,19 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
             Change
           </Button>
         </div>
+        {ready?.kind === 'http' && (
+          <label className="flex items-center gap-2 text-[12.5px] text-muted-foreground">
+            <input
+              type="checkbox"
+              checked={categorizeDownloads}
+              onChange={(event) => {
+                setCategorizeDownloads(event.target.checked)
+              }}
+            />
+            Organize direct downloads into category folders
+            {category && !oneOffDestinationDir && ` · ${category}`}
+          </label>
+        )}
 
         <div className="flex items-start gap-3">
           <div className={cn(labelClass, 'pt-1.5')} id="new-download-networks">
