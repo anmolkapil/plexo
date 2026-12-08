@@ -317,6 +317,8 @@ export class PlexoApp {
     const link = this.page.getByRole('textbox', { name: 'Link' })
     if (!(await link.isVisible())) {
       await this.page.getByRole('button', { name: 'New download' }).first().click()
+      const single = this.page.getByRole('button', { name: 'Single download' })
+      if (await single.isVisible()) await single.click()
     }
     return link
   }
