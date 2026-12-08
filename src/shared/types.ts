@@ -580,6 +580,8 @@ export interface AppSettings {
   /** Pinned default destination folder. When set, new downloads start here rather than
    * remembering one-off folder changes. */
   defaultDestinationDir?: string
+  /** Automatically place direct downloads in folders by file type (default: on). */
+  categorizeDownloads?: boolean
   /** User customizations (name/color) per network interface id. */
   networkPreferences?: NetworkPreferences
   /** How many downloads run at once; the rest wait in the queue. */
@@ -621,6 +623,7 @@ export interface InitialState {
   /** The last folder picked, if it still exists — otherwise the renderer uses downloadsDir. */
   destinationDir?: string
   defaultDestinationDir?: string
+  categorizeDownloads?: boolean
   /** This computer has no keychain to seal a proxy's password with: one typed is kept only until
    * Plexo quits (see main/settings.ts). */
   noKeychain?: boolean

@@ -197,6 +197,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
         speedUnit: settings.speedUnit ?? 'bytes',
         destinationDir: destinationExists ? effectiveDir : undefined,
         defaultDestinationDir: settings.defaultDestinationDir,
+        categorizeDownloads: settings.categorizeDownloads,
         ...(!canSealPasswords() && { noKeychain: true })
       } satisfies InitialState
     } catch (error) {
