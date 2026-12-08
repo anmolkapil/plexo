@@ -46,6 +46,7 @@ import {
 } from '../../shared/types'
 import { mergeTrackers, normalizeTrackerUrl } from '../../shared/torrentTrackers'
 import { Limits } from '../network/limits'
+import { tMain } from '../i18n'
 import { loadSettings } from '../settings'
 import type { TelegramServiceApi } from '../telegram/service'
 import { addToHistory, findInHistory, removeFromHistory } from './history'
@@ -2387,8 +2388,8 @@ export class DownloadManager {
       await this.persistNow(runtime)
       await runtime.file.discardLeftover().catch(() => {})
       this.notify(
-        'Download complete',
-        `${runtime.state.fileName} has finished downloading. Click to show in folder.`,
+        tMain('notifications.downloadCompleteTitle'),
+        tMain('notifications.downloadCompleteBody', { fileName: runtime.state.fileName }),
         runtime.state.id
       )
     } catch (error) {
@@ -2400,8 +2401,11 @@ export class DownloadManager {
         runtime.state.status = 'error'
         runtime.state.error = error instanceof Error ? error.message : String(error)
         this.notify(
-          'Download failed',
-          `${runtime.state.fileName}: ${describeError(runtime.state.error)}`
+          tMain('notifications.downloadFailedTitle'),
+          tMain('notifications.downloadFailedBody', {
+            fileName: runtime.state.fileName,
+            reason: describeError(runtime.state.error)
+          })
         )
       }
     }
@@ -2464,7 +2468,13 @@ export class DownloadManager {
     // Switched off by the user, who needs no telling; the download's error still says so.
     if (message !== USENET_OFF) {
       reportFailure('transfer', cause)
-      this.notify('Download failed', `${runtime.state.fileName}: ${describeError(message)}`)
+      this.notify(
+        tMain('notifications.downloadFailedTitle'),
+        tMain('notifications.downloadFailedBody', {
+          fileName: runtime.state.fileName,
+          reason: describeError(message)
+        })
+      )
     }
     this.stopRun(runtime)
   }
