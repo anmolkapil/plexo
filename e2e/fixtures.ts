@@ -302,11 +302,11 @@ export class PlexoApp {
 
   /** For downloads started through the UI rather than start(): declares what the next one
    * should produce, so the automatic checks can verify it. Call before clicking Start. */
-  async expectNextDownload(expectedSha: string): Promise<void> {
+  async expectNextDownload(expectedSha: string, destinationDir = this.dirs.dest): Promise<void> {
     this.nextDownload = {
       expectedSha,
-      destBefore: await readdir(this.dirs.dest),
-      destinationDir: this.dirs.dest
+      destBefore: existsSync(destinationDir) ? await readdir(destinationDir) : [],
+      destinationDir
     }
   }
 
