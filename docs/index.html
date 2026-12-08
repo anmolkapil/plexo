@@ -359,6 +359,14 @@
                   <path d="M12 4v11m-5-5 5 5 5-5M5 20h14" /></svg
                 ><span id="primary-title">Download Plexo</span></a
               ><a class="lnk all-downloads" href="#downloads">All downloads ↓</a>
+              <button type="button" class="hero-sponsor" id="sponsor-open" aria-haspopup="dialog">
+                <span class="hero-sponsor-mark" aria-hidden="true">+</span
+                ><span class="hero-sponsor-text"
+                  ><small>Sponsored by</small><b>Your brand here</b
+                  ><span>One line about your product</span></span
+                ><span class="hero-sponsor-arrow" aria-hidden="true">→</span
+                ><span class="hero-sponsor-badge">4K+ visitors a day</span>
+              </button>
             </div>
             <p id="hero-download-info">macOS, Windows &amp; Linux</p>
             <div id="hero-alternates"></div>
@@ -2989,6 +2997,48 @@
       </footer>
     </div>
     <p id="share-status" class="sr-only" role="status"></p>
+    <dialog id="sponsor-dialog" aria-labelledby="sponsor-dialog-title">
+      <button type="button" class="dialog-close" aria-label="Close sponsor info">×</button>
+      <h2 id="sponsor-dialog-title">Sponsor Plexo</h2>
+      <p>Get your brand in front of people who love fast downloads.</p>
+      <dl class="sponsor-stats">
+        <div>
+          <dt>Visitors a day</dt>
+          <dd>4K+</dd>
+        </div>
+        <div>
+          <dt>App users a day</dt>
+          <dd>2K+</dd>
+        </div>
+        <div>
+          <dt>Downloads</dt>
+          <dd>150K+</dd>
+        </div>
+        <div>
+          <dt>GitHub stars</dt>
+          <dd>6K+</dd>
+        </div>
+      </dl>
+      <p>Show up on the website, in the app, or both.</p>
+      <a
+        class="sponsor-mail"
+        href="mailto:hello@getplexo.app?subject=Sponsoring%20Plexo&amp;body=Hi%20Anmol%2C%0D%0A%0D%0ACompany%3A%20%0D%0AWebsite%3A%20%0D%0AWhat%20to%20promote%3A%20%0D%0AWhere%20(website%2C%20app%20or%20both)%3A%20%0D%0A%0D%0AThanks!"
+        ><svg
+          width="18"
+          height="18"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <rect x="2" y="4" width="20" height="16" rx="2" />
+          <path d="m22 7-10 6L2 7" /></svg
+        >hello@getplexo.app</a
+      >
+    </dialog>
     <dialog id="install-dialog" aria-labelledby="install-dialog-title">
       <button type="button" class="dialog-close" aria-label="Close installation help">×</button>
       <div class="download-dialog-heading">
