@@ -1,8 +1,9 @@
-import type { ProbeResult, UsenetServer } from '@shared/types'
+import type { HttpProbeResult, ProbeResult, UsenetServer } from '@shared/types'
 import { categoryDirectory, downloadCategory } from '@shared/downloadCategories'
 import { cn } from 'cn'
 import {
   AlertTriangle,
+  Check,
   ChevronLeft,
   ChevronRight,
   FolderOpen,
@@ -17,6 +18,7 @@ import { useFreeSpace } from '../hooks/useFreeSpace'
 import { useNetworkUsage } from '../hooks/useNetworks'
 import { useNetworkVisuals } from '../hooks/useNetworkVisuals'
 import { useDownloadSchedule } from '../hooks/useDownloadSchedule'
+import { extractImportLinks } from '../utils/importLinks'
 import { useAppStore } from '../store/useAppStore'
 import {
   acceptedLink,
@@ -76,6 +78,147 @@ function NetworkListNotice({
   )
 }
 
+/** The networks a download runs over: the same chips for one link or a whole batch. Picking is
+ * the parent's call — single-stream files and batches each decide what a toggle means. */
+function NetworkChips({
+  selectedIds,
+  onToggle
+}: {
+  selectedIds: string[]
+  onToggle: (id: string) => void
+}): React.JSX.Element {
+  const interfaces = useAppStore((store) => store.interfaces)
+  const interfacesStatus = useAppStore((store) => store.interfacesStatus)
+  const interfacesError = useAppStore((store) => store.interfacesError)
+  const loadInterfaces = useAppStore((store) => store.loadInterfaces)
+  const networkVisual = useNetworkVisuals()
+  const networkPreferences = useAppStore((store) => store.networkPreferences)
+  const usage = useNetworkUsage(true)
+  const formatSpeedLimit = useFormatSpeedLimit()
+  // A network that has used up its data limit can't carry anything, so it can't be picked.
+  const isReached = (id: string): boolean => {
+    const dataLimit = networkPreferences[id]?.dataLimit
+    return dataLimit !== undefined && (usage[id] ?? 0) >= dataLimit
+  }
+  return (
+    <div className="flex items-start gap-3">
+      <div className={cn(labelClass, 'pt-1.5')} id="new-download-networks">
+        Networks
+      </div>
+      <div
+        role="group"
+        aria-labelledby="new-download-networks"
+        className="flex min-w-0 flex-1 flex-wrap gap-1.5"
+      >
+        {interfaces.length === 0 && (
+          <NetworkListNotice
+            status={interfacesStatus}
+            error={interfacesError}
+            onScan={() => void loadInterfaces()}
+          />
+        )}
+        {interfaces.map((iface) => {
+          const visual = networkVisual(iface.id, iface.kind, iface.displayName)
+          const selected = selectedIds.includes(iface.id)
+          const reached = isReached(iface.id)
+          const preference = networkPreferences[iface.id]
+          const speedLimit = preference?.speedLimit
+          const proxy = preference?.proxy
+          const isProxyActive = Boolean(proxy?.enabled && proxy.host)
+          // What's worth knowing before it's picked: it can't be, or it's capped.
+          const note = reached
+            ? 'Data limit reached'
+            : speedLimit !== undefined
+              ? `Limited to ${formatSpeedLimit(speedLimit)}`
+              : null
+
+          const toggleButton = (
+            <button
+              type="button"
+              aria-pressed={selected}
+              // Not `disabled`: a disabled button never gets the hover that says why.
+              aria-disabled={reached || undefined}
+              onClick={() => onToggle(iface.id)}
+              className={cn(
+                'flex items-center gap-1.5 focus-visible:outline-none cursor-pointer select-none py-1',
+                reached && 'cursor-not-allowed line-through'
+              )}
+            >
+              <span className="size-2 rounded-full shrink-0" style={{ background: visual.solid }} />
+              <span className="truncate">{visual.name}</span>
+            </button>
+          )
+
+          return (
+            <div
+              key={iface.id}
+              className={cn(
+                'group/chip inline-flex h-7 items-center rounded-full border text-[12.5px] transition-colors pl-2.5 pr-1 gap-1',
+                selected
+                  ? 'border-transparent'
+                  : 'border-border text-[var(--text-secondary)] opacity-70',
+                reached && 'opacity-50'
+              )}
+              style={selected ? { background: visual.bg, borderColor: visual.border } : undefined}
+            >
+              {note === null ? (
+                toggleButton
+              ) : (
+                <Tooltip>
+                  <TooltipTrigger render={toggleButton} />
+                  <TooltipContent>{note}</TooltipContent>
+                </Tooltip>
+              )}
+
+              <NetworkEditPopover
+                interfaceId={iface.id}
+                interfaceKind={iface.kind}
+                osName={iface.displayName}
+                defaultFocusProxy={true}
+                trigger={
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    aria-label={
+                      isProxyActive
+                        ? `Configure proxy (${proxy!.type.toUpperCase()}) or edit ${visual.name}`
+                        : `Configure proxy or edit ${visual.name}`
+                    }
+                    className={cn(
+                      'h-5 px-1.5 rounded-full text-muted-foreground hover:text-foreground shrink-0 gap-1 flex items-center font-mono text-[9px] uppercase tracking-[0.04em]',
+                      isProxyActive
+                        ? 'font-semibold text-foreground bg-foreground/10 hover:bg-foreground/15'
+                        : 'hover:bg-foreground/10'
+                    )}
+                  >
+                    {isProxyActive ? (
+                      <>
+                        <span>PROXY · {proxy!.type}</span>
+                        <Pencil className="size-2.5 opacity-70" />
+                      </>
+                    ) : (
+                      <>
+                        <Pencil className="size-2.5 opacity-70" />
+                        <span className="capitalize font-sans text-[10.5px]">Proxy</span>
+                      </>
+                    )}
+                  </Button>
+                }
+                tooltip={
+                  isProxyActive
+                    ? `Proxy active (${proxy!.type.toUpperCase()} · ${proxy!.host}:${proxy!.port}) — click to configure`
+                    : `Configure proxy or edit ${visual.name}`
+                }
+              />
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
 /** New download: a link, then only what differs from one download to the next — its name (or a
  * torrent's files), where it goes, over which networks, and how many streams each runs. Everything set once for every
  * download lives in Speed & data limits and the networks menu. */
@@ -83,6 +226,10 @@ export function NewDownloadDialog(): React.JSX.Element {
   const open = useAppStore((store) => store.newDownloadOpen)
   const close = useAppStore((store) => store.closeNewDownload)
   const formKey = useAppStore((store) => store.formKey)
+  const choose = useAppStore((store) => store.chooseDownloadMode)
+  const setChoose = useAppStore((store) => store.setChooseDownloadMode)
+  const batchLinks = useAppStore((store) => store.batchLinks)
+  const [batch, setBatch] = useState(false)
 
   return (
     <Dialog open={open} disablePointerDismissal onOpenChange={(next) => !next && close()}>
@@ -92,9 +239,522 @@ export function NewDownloadDialog(): React.JSX.Element {
       >
         {/* Mounted only while open, and keyed by what it shows, so each opening and each
             download stacked in it starts fresh. */}
-        {open && <NewDownloadForm key={formKey} onDone={close} />}
+        {open &&
+          (choose ? (
+            batch ? (
+              <BatchImport
+                onCancel={() => setBatch(false)}
+                onAdd={(urls) => {
+                  useAppStore.getState().startBatch(urls)
+                  setBatch(false)
+                }}
+              />
+            ) : (
+              <div className="flex flex-col gap-4 p-5">
+                <DialogTitle>New download</DialogTitle>
+                <p className="text-sm text-muted-foreground">Choose how to add downloads.</p>
+                <Button type="button" onClick={() => setChoose(false)}>
+                  Single download
+                </Button>
+                <Button type="button" variant="secondary" onClick={() => setBatch(true)}>
+                  Batch import
+                </Button>
+                <Button type="button" variant="secondary" onClick={close}>
+                  Cancel
+                </Button>
+              </div>
+            )
+          ) : batchLinks.length > 0 ? (
+            <BatchDownloadForm key={formKey} onDone={close} />
+          ) : (
+            <NewDownloadForm key={formKey} onDone={close} />
+          ))}
       </DialogContent>
     </Dialog>
+  )
+}
+
+function BatchImport({
+  onCancel,
+  onAdd
+}: {
+  onCancel: () => void
+  onAdd: (urls: string[]) => void
+}): React.JSX.Element {
+  const [text, setText] = useState('')
+  const [error, setError] = useState('')
+  const urls = extractImportLinks(text)
+  const readFile = (file: File): void => {
+    if (file.size > 1024 * 1024) {
+      setError('Choose a text file no larger than 1 MiB.')
+      return
+    }
+    void file
+      .text()
+      .then((value) => {
+        setText(value)
+        setError('')
+      })
+      .catch(() => setError('Could not read the file.'))
+  }
+  return (
+    <div
+      className="flex min-h-0 flex-col gap-3 p-5"
+      onDragOver={(event) => event.preventDefault()}
+      onDrop={(event) => {
+        event.preventDefault()
+        const file = event.dataTransfer.files[0]
+        if (file) readFile(file)
+        else setText(event.dataTransfer.getData('text/plain'))
+      }}
+    >
+      <DialogTitle>Batch import</DialogTitle>
+      <label htmlFor="batch-links" className="text-sm">
+        Paste links, one per line
+      </label>
+      <textarea
+        id="batch-links"
+        className="min-h-28 rounded-md border border-input bg-transparent p-2 text-sm"
+        value={text}
+        onChange={(event) => setText(event.target.value)}
+      />
+      <div className="rounded-md border border-dashed border-input p-3 text-sm">
+        Drop a text file or links here, or{' '}
+        <label className="cursor-pointer underline">
+          choose a file
+          <input
+            className="sr-only"
+            type="file"
+            accept=".txt,text/plain"
+            onChange={(event) => {
+              const file = event.target.files?.[0]
+              event.target.value = ''
+              if (file) readFile(file)
+            }}
+          />
+        </label>
+        .
+      </div>
+      <Button
+        type="button"
+        variant="secondary"
+        size="sm"
+        onClick={() =>
+          void window.plexo
+            .readClipboardText()
+            .then(setText)
+            .catch(() => setError('Could not read the clipboard.'))
+        }
+      >
+        Paste from clipboard
+      </Button>
+      <ul
+        aria-label="Links to import"
+        className="max-h-32 overflow-auto rounded-md border border-input p-2 text-xs"
+      >
+        {urls.map((url) => (
+          <li key={url} className="break-all">
+            {url}
+          </li>
+        ))}
+      </ul>
+      {error && (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      )}
+      <div className="flex justify-end gap-2">
+        <Button type="button" variant="secondary" onClick={onCancel}>
+          Cancel
+        </Button>
+        <Button type="button" disabled={!urls.length} onClick={() => onAdd(urls)}>
+          Add ({urls.length})
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+/** One link of a batch under review: what checking it found, and where it stands now. */
+type BatchItem =
+  | { status: 'checking'; url: string }
+  | { status: 'ready'; url: string; result: HttpProbeResult; startError?: string }
+  | { status: 'error'; url: string; message: string }
+  | { status: 'added'; url: string; name: string }
+
+/** A whole batch in one form: every link in a scrollable list, one destination, one set of
+ * networks, and one start that submits them all. Each file is still its own download — its own
+ * name, its own category folder, its own slot in the queue — so how many run at once stays the
+ * downloads-at-once setting's call, exactly as for downloads started one by one. */
+function BatchDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element {
+  const { schedule, window: scheduleWindow } = useDownloadSchedule()
+  const scheduledWait = schedule?.enabled && !scheduleWindow.allowed
+  // Fixed for this form's life: it is keyed by formKey, which is bumped as the batch begins.
+  const [urls] = useState(() => useAppStore.getState().batchLinks)
+  const [items, setItems] = useState<BatchItem[]>(() =>
+    urls.map((url) => ({ status: 'checking', url }))
+  )
+  const setItem = (url: string, next: BatchItem): void => {
+    setItems((now) => now.map((item) => (item.url === url ? next : item)))
+  }
+  const homeDir = useAppStore((store) => store.homeDir)
+  const storeDestinationDir = useAppStore((store) => store.destinationDir)
+  const defaultDestinationDir = useAppStore((store) => store.defaultDestinationDir)
+  const categorizeDownloads = useAppStore((store) => store.categorizeDownloads)
+  const setCategorizeDownloads = useAppStore((store) => store.setCategorizeDownloads)
+  const [oneOffDestinationDir, setOneOffDestinationDir] = useState<string | null>(null)
+  const full = useAppStore(
+    (store) =>
+      Object.values(store.downloads).filter((download) => download.status === 'downloading')
+        .length >= store.downloadsAtOnce
+  )
+  const [starting, setStarting] = useState(false)
+  const [startError, setStartError] = useState<string | null>(null)
+  // Tracks deselections rather than selections, so a newly-detected interface starts selected.
+  const [deselectedInterfaceIds, setDeselectedInterfaceIds] = useState<string[]>(() =>
+    Object.entries(useAppStore.getState().networkPreferences)
+      .filter(([, preference]) => preference.off)
+      .map(([id]) => id)
+  )
+  // For this batch only: the next one starts on Auto again.
+  const [streamsChoice, setStreamsChoice] = useState<StreamsChoice>('auto')
+
+  // Every link checked in parallel: a batch is a handful of links, and each check is one request.
+  useEffect(() => {
+    let stale = false
+    for (const url of urls) {
+      void window.plexo
+        .probeUrl(url)
+        .then((result) => {
+          if (stale) return
+          setItems((now) =>
+            now.map((item) =>
+              item.url === url
+                ? result.kind === 'http'
+                  ? { status: 'ready', url, result }
+                  : {
+                      status: 'error',
+                      url,
+                      message:
+                        'A torrent or Usenet link is added one at a time, as a single download.'
+                    }
+                : item
+            )
+          )
+        })
+        .catch((error: unknown) => {
+          if (stale) return
+          setItems((now) =>
+            now.map((item) =>
+              item.url === url ? { status: 'error', url, message: describeError(error) } : item
+            )
+          )
+        })
+    }
+    return () => {
+      stale = true
+    }
+  }, [urls])
+
+  const readyItems = items.filter(
+    (item): item is Extract<BatchItem, { status: 'ready' }> => item.status === 'ready'
+  )
+  const checkingCount = items.filter((item) => item.status === 'checking').length
+  const failedChecks = items.some((item) => item.status === 'error')
+  // A folder picked by hand wins over the category folders, exactly as it does for one download.
+  const baseDir = oneOffDestinationDir ?? storeDestinationDir
+  const dirFor = (fileName: string): string => {
+    if (oneOffDestinationDir) return oneOffDestinationDir
+    const category = categorizeDownloads ? downloadCategory(fileName) : undefined
+    return category ? categoryDirectory(baseDir, category, window.plexo.platform) : baseDir
+  }
+  const freeSpace = useFreeSpace(baseDir)
+  // What the batch needs together: one click starts every ready link at once.
+  const totalNeeded = readyItems.reduce((sum, item) => sum + (item.result.totalBytes ?? 0), 0)
+  const hasInsufficientSpace = freeSpace !== null && totalNeeded > 0 && totalNeeded > freeSpace
+
+  const interfaces = useAppStore((store) => store.interfaces)
+  const networkVisual = useNetworkVisuals()
+  const networkPreferences = useAppStore((store) => store.networkPreferences)
+  const setNetworkPreference = useAppStore((store) => store.setNetworkPreference)
+  const usage = useNetworkUsage(true)
+  // A network that has used up its data limit can't carry anything, so it can't be picked.
+  const isReached = (id: string): boolean => {
+    const dataLimit = networkPreferences[id]?.dataLimit
+    return dataLimit !== undefined && (usage[id] ?? 0) >= dataLimit
+  }
+  const availableIds = interfaces.map((iface) => iface.id).filter((id) => !isReached(id))
+  const pickedIds = availableIds.filter((id) => !deselectedInterfaceIds.includes(id))
+  const selectedInterfaceIds = pickedIds
+  // The networks of the last pick that have used up their data, to say why nothing is picked.
+  const usedUpPick =
+    pickedIds.length === 0 && availableIds.length > 0
+      ? interfaces.filter(
+          (iface) => isReached(iface.id) && !deselectedInterfaceIds.includes(iface.id)
+        )
+      : []
+
+  const handleToggleInterface = (id: string): void => {
+    if (isReached(id)) return
+    setDeselectedInterfaceIds((prev) => {
+      if (prev.includes(id)) return prev.filter((entry) => entry !== id)
+      // Keep at least 1 interface selected
+      const remaining = availableIds.filter((other) => !prev.includes(other) && other !== id)
+      return remaining.length === 0 ? prev : [...prev, id]
+    })
+  }
+
+  const handleBrowse = async (): Promise<void> => {
+    const chosen = await window.plexo.chooseDestinationFolder(baseDir)
+    if (chosen) {
+      setOneOffDestinationDir(chosen)
+      if (!defaultDestinationDir) {
+        useAppStore.getState().setDestinationDir(chosen)
+      }
+    }
+  }
+
+  const canStart =
+    !starting &&
+    checkingCount === 0 &&
+    readyItems.length > 0 &&
+    selectedInterfaceIds.length > 0 &&
+    Boolean(baseDir) &&
+    !hasInsufficientSpace
+  const startLabel = starting
+    ? 'Starting'
+    : checkingCount > 0
+      ? 'Checking links'
+      : scheduledWait
+        ? 'Add to scheduled queue'
+        : full
+          ? 'Add to queue'
+          : failedChecks
+            ? `Download ${readyItems.length} valid links`
+            : `Download all (${readyItems.length})`
+
+  const handleStartAll = async (): Promise<void> => {
+    if (!canStart) return
+    const targets = readyItems
+    setStarting(true)
+    setStartError(null)
+    let started = 0
+    for (const item of targets) {
+      const result = item.result
+      const multiChunk = result.supportsRanges && result.totalBytes !== null
+      try {
+        await window.plexo.startDownload({
+          kind: 'http',
+          url: result.finalUrl,
+          requestedUrl: result.requestedUrl,
+          destinationDir: dirFor(result.suggestedFileName),
+          suggestedFileName: result.suggestedFileName,
+          totalBytes: result.totalBytes ?? 0,
+          // A file that can't split takes one connection on one network, as it would alone.
+          supportsRanges: multiChunk,
+          interfaceIds: multiChunk ? selectedInterfaceIds : selectedInterfaceIds.slice(0, 1),
+          etag: result.etag,
+          lastModified: result.lastModified,
+          streamsPerNetwork: streamsChoice === 'auto' ? undefined : streamsChoice
+        })
+        started++
+        setItem(item.url, { status: 'added', url: item.url, name: result.suggestedFileName })
+      } catch (error) {
+        setItem(item.url, { ...item, startError: describeError(error) })
+      }
+    }
+    // Remembered for the next download, like the folder (see NewDownloadForm).
+    if (started > 0) {
+      for (const id of availableIds) {
+        const off = !selectedInterfaceIds.includes(id)
+        if (off !== Boolean(networkPreferences[id]?.off)) {
+          setNetworkPreference(id, { off: off || undefined })
+        }
+      }
+    }
+    setStarting(false)
+    // Everything asked for is on its way: the downloads list behind this dialog shows them.
+    if (started === targets.length && !failedChecks) {
+      useAppStore.setState({ batchLinks: [] })
+      onDone()
+    } else if (started !== targets.length) {
+      setStartError(
+        `${targets.length - started} of ${targets.length} links couldn’t be started. The list keeps them for another try.`
+      )
+    }
+  }
+
+  const itemDetail = (item: BatchItem): string => {
+    if (item.status === 'checking') return 'Checking the link…'
+    if (item.status === 'added') return 'Added to downloads'
+    if (item.status === 'error') return item.message
+    if (item.startError) return item.startError
+    const category =
+      categorizeDownloads && !oneOffDestinationDir
+        ? downloadCategory(item.result.suggestedFileName)
+        : undefined
+    return [
+      item.result.totalBytes !== null ? formatBytes(item.result.totalBytes) : 'size unknown',
+      category && `→ Plexo/${category}`,
+      !item.result.supportsRanges && 'one connection'
+    ]
+      .filter(Boolean)
+      .join(' · ')
+  }
+
+  return (
+    <form
+      className="flex min-h-0 flex-col"
+      onSubmit={(event) => {
+        event.preventDefault()
+        void handleStartAll()
+      }}
+    >
+      <div className="flex items-center gap-2 border-b-[0.5px] border-border py-3 pr-3 pl-5">
+        <DialogTitle className="flex-1 py-1 text-[16px] font-semibold">New download</DialogTitle>
+        <span className="text-xs text-muted-foreground">
+          {items.length} {items.length === 1 ? 'link' : 'links'}
+        </span>
+      </div>
+
+      <div className="flex min-h-0 flex-col gap-3.5 overflow-y-auto px-5 py-4">
+        <ul
+          aria-label="Batch links"
+          className="flex max-h-64 min-h-0 flex-col divide-y-[0.5px] divide-border overflow-y-auto rounded-lg border-[0.5px] border-border"
+        >
+          {items.map((item) => (
+            <li key={item.url} className="flex items-center gap-3 px-3 py-2">
+              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className="truncate text-[13.5px] font-medium">
+                  {item.status === 'ready'
+                    ? item.result.suggestedFileName
+                    : item.status === 'added'
+                      ? item.name
+                      : item.url}
+                </span>
+                <span
+                  className={cn(
+                    'truncate font-mono text-[11px]',
+                    item.status === 'error' ? 'text-[var(--color-danger)]' : 'text-muted-foreground'
+                  )}
+                >
+                  {itemDetail(item)}
+                </span>
+              </div>
+              {item.status === 'error' && (
+                <AlertTriangle aria-hidden className="size-4 shrink-0 text-[var(--color-danger)]" />
+              )}
+              {item.status === 'added' && <Check aria-hidden className="size-4 shrink-0" />}
+            </li>
+          ))}
+        </ul>
+
+        <div className="flex items-center gap-3">
+          <div className={labelClass}>Save to</div>
+          <div className="flex min-w-0 flex-1 items-baseline gap-2 truncate font-mono text-[12.5px]">
+            <span className="truncate">{toDisplayPath(baseDir, homeDir)}</span>
+            {freeSpace !== null && (
+              <span
+                className={cn(
+                  'shrink-0 text-[11.5px] tabular-nums',
+                  hasInsufficientSpace
+                    ? 'font-medium text-[var(--color-danger)]'
+                    : 'text-muted-foreground'
+                )}
+              >
+                ({formatBytes(freeSpace)} free)
+              </span>
+            )}
+          </div>
+          <Button type="button" variant="secondary" size="sm" onClick={handleBrowse}>
+            Change
+          </Button>
+        </div>
+        <label className="flex items-center gap-2 text-[12.5px] text-muted-foreground">
+          <input
+            type="checkbox"
+            checked={categorizeDownloads}
+            onChange={(event) => {
+              setCategorizeDownloads(event.target.checked)
+            }}
+          />
+          Organize direct downloads into category folders
+        </label>
+
+        <NetworkChips selectedIds={selectedInterfaceIds} onToggle={handleToggleInterface} />
+
+        <div className="flex items-center gap-3">
+          <div className={labelClass} id="batch-streams">
+            Streams
+          </div>
+          <ToggleGroup
+            value={[String(streamsChoice)]}
+            onValueChange={(values) => {
+              if (values.length === 0) return
+              setStreamsChoice(values[0] === 'auto' ? 'auto' : Number(values[0]))
+            }}
+            aria-labelledby="batch-streams"
+            variant="pill"
+            size="xs"
+            spacing={1}
+          >
+            {STREAMS_CHOICES.map((choice) => (
+              // h-6/min-w-6: WCAG 2.5.8's 24px floor — the xs toggle size is 20px.
+              <ToggleGroupItem key={choice} value={String(choice)} className="h-6 min-w-6 px-2">
+                {choice === 'auto' ? 'Auto' : choice}
+              </ToggleGroupItem>
+            ))}
+          </ToggleGroup>
+          <div className="font-mono text-[11px] text-muted-foreground">per network</div>
+        </div>
+
+        {hasInsufficientSpace && (
+          <div
+            role="alert"
+            className="flex items-start gap-2 text-[12px] leading-snug text-[var(--color-danger)]"
+          >
+            <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+            <span>
+              Not enough disk space: this batch needs {formatBytes(totalNeeded)}, but only{' '}
+              {formatBytes(freeSpace ?? 0)} is free on this drive.
+            </span>
+          </div>
+        )}
+        {usedUpPick.length > 0 && (
+          <div className="flex items-start gap-2 text-[12px] leading-snug text-[var(--color-usb-text)]">
+            <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+            {usedUpPick
+              .map((iface) => networkVisual(iface.id, iface.kind, iface.displayName).name)
+              .join(' and ')}{' '}
+            {usedUpPick.length === 1 ? 'has' : 'have'} reached{' '}
+            {usedUpPick.length === 1 ? 'its' : 'their'} data limit. Choose another network for this
+            batch.
+          </div>
+        )}
+        {interfaces.length > 0 && availableIds.length === 0 && (
+          <div className="flex items-start gap-2 text-[12px] leading-snug text-[var(--color-usb-text)]">
+            <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+            Every network has reached its data limit. Raise one in Speed &amp; data limits.
+          </div>
+        )}
+      </div>
+
+      <div className="flex items-center gap-2 border-t-[0.5px] border-border px-4 py-2">
+        {startError ? (
+          <div className="min-w-0 flex-1 text-[12.5px] text-[var(--color-danger)]">
+            {startError}
+          </div>
+        ) : (
+          <div className="flex-1" />
+        )}
+        <Button type="button" variant="secondary" onClick={onDone}>
+          Cancel
+        </Button>
+        <Button type="submit" disabled={!canStart}>
+          {startLabel}
+        </Button>
+      </div>
+    </form>
   )
 }
 
@@ -102,9 +762,6 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
   const { schedule, window: scheduleWindow } = useDownloadSchedule()
   const scheduledWait = schedule?.enabled && !scheduleWindow.allowed
   const interfaces = useAppStore((store) => store.interfaces)
-  const interfacesStatus = useAppStore((store) => store.interfacesStatus)
-  const interfacesError = useAppStore((store) => store.interfacesError)
-  const loadInterfaces = useAppStore((store) => store.loadInterfaces)
   const homeDir = useAppStore((store) => store.homeDir)
   const url = useAppStore((store) => store.draftUrl)
   const setUrl = useAppStore((store) => store.setDraftUrl)
@@ -129,7 +786,6 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
   const networkPreferences = useAppStore((store) => store.networkPreferences)
   const setNetworkPreference = useAppStore((store) => store.setNetworkPreference)
   const usage = useNetworkUsage(true)
-  const formatSpeedLimit = useFormatSpeedLimit()
   const linkInput = useRef<HTMLInputElement>(null)
 
   const [probe, setProbe] = useState<ProbeState>({ status: 'idle' })
@@ -670,126 +1326,7 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
           </label>
         )}
 
-        <div className="flex items-start gap-3">
-          <div className={cn(labelClass, 'pt-1.5')} id="new-download-networks">
-            Networks
-          </div>
-          <div
-            role="group"
-            aria-labelledby="new-download-networks"
-            className="flex min-w-0 flex-1 flex-wrap gap-1.5"
-          >
-            {interfaces.length === 0 && (
-              <NetworkListNotice
-                status={interfacesStatus}
-                error={interfacesError}
-                onScan={() => void loadInterfaces()}
-              />
-            )}
-            {interfaces.map((iface) => {
-              const visual = networkVisual(iface.id, iface.kind, iface.displayName)
-              const selected = selectedInterfaceIds.includes(iface.id)
-              const reached = isReached(iface.id)
-              const preference = networkPreferences[iface.id]
-              const speedLimit = preference?.speedLimit
-              const proxy = preference?.proxy
-              const isProxyActive = Boolean(proxy?.enabled && proxy.host)
-              // What's worth knowing before it's picked: it can't be, or it's capped.
-              const note = reached
-                ? 'Data limit reached'
-                : speedLimit !== undefined
-                  ? `Limited to ${formatSpeedLimit(speedLimit)}`
-                  : null
-
-              const toggleButton = (
-                <button
-                  type="button"
-                  aria-pressed={selected}
-                  // Not `disabled`: a disabled button never gets the hover that says why.
-                  aria-disabled={reached || undefined}
-                  onClick={() => handleToggleInterface(iface.id)}
-                  className={cn(
-                    'flex items-center gap-1.5 focus-visible:outline-none cursor-pointer select-none py-1',
-                    reached && 'cursor-not-allowed line-through'
-                  )}
-                >
-                  <span
-                    className="size-2 rounded-full shrink-0"
-                    style={{ background: visual.solid }}
-                  />
-                  <span className="truncate">{visual.name}</span>
-                </button>
-              )
-
-              return (
-                <div
-                  key={iface.id}
-                  className={cn(
-                    'group/chip inline-flex h-7 items-center rounded-full border text-[12.5px] transition-colors pl-2.5 pr-1 gap-1',
-                    selected
-                      ? 'border-transparent'
-                      : 'border-border text-[var(--text-secondary)] opacity-70',
-                    reached && 'opacity-50'
-                  )}
-                  style={
-                    selected ? { background: visual.bg, borderColor: visual.border } : undefined
-                  }
-                >
-                  {note === null ? (
-                    toggleButton
-                  ) : (
-                    <Tooltip>
-                      <TooltipTrigger render={toggleButton} />
-                      <TooltipContent>{note}</TooltipContent>
-                    </Tooltip>
-                  )}
-
-                  <NetworkEditPopover
-                    interfaceId={iface.id}
-                    interfaceKind={iface.kind}
-                    osName={iface.displayName}
-                    defaultFocusProxy={true}
-                    trigger={
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="xs"
-                        aria-label={
-                          isProxyActive
-                            ? `Configure proxy (${proxy!.type.toUpperCase()}) or edit ${visual.name}`
-                            : `Configure proxy or edit ${visual.name}`
-                        }
-                        className={cn(
-                          'h-5 px-1.5 rounded-full text-muted-foreground hover:text-foreground shrink-0 gap-1 flex items-center font-mono text-[9px] uppercase tracking-[0.04em]',
-                          isProxyActive
-                            ? 'font-semibold text-foreground bg-foreground/10 hover:bg-foreground/15'
-                            : 'hover:bg-foreground/10'
-                        )}
-                      >
-                        {isProxyActive ? (
-                          <>
-                            <span>PROXY · {proxy!.type}</span>
-                            <Pencil className="size-2.5 opacity-70" />
-                          </>
-                        ) : (
-                          <>
-                            <Pencil className="size-2.5 opacity-70" />
-                            <span className="capitalize font-sans text-[10.5px]">Proxy</span>
-                          </>
-                        )}
-                      </Button>
-                    }
-                    tooltip={
-                      isProxyActive
-                        ? `Proxy active (${proxy!.type.toUpperCase()} · ${proxy!.host}:${proxy!.port}) — click to configure`
-                        : `Configure proxy or edit ${visual.name}`
-                    }
-                  />
-                </div>
-              )
-            })}
-          </div>
-        </div>
+        <NetworkChips selectedIds={selectedInterfaceIds} onToggle={handleToggleInterface} />
 
         {/* A torrent's speed comes from its peers, an NZB's connections are the server's, and an
             unsplittable file has one stream. */}

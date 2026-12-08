@@ -42,7 +42,9 @@ export function useNewDownloadShortcuts(): void {
     // Never let a drop navigate the window to what was dropped.
     const onDragOver = (event: DragEvent): void => event.preventDefault()
     const onDrop = (event: DragEvent): void => {
+      if (event.defaultPrevented) return
       event.preventDefault()
+      if (useAppStore.getState().newDownloadOpen) return
       const file = event.dataTransfer?.files[0]
       const link = file
         ? /\.(torrent|nzb)$/i.test(file.name)
