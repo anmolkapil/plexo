@@ -350,13 +350,17 @@ function findBrandImpersonation(
   const domain = domainInfo.registrableDomain
   const suffix = domainInfo.publicSuffix
   const hostPrefix =
-    suffix && hostname.endsWith(`.${suffix}`) ? hostname.slice(0, -(suffix.length + 1)) : hostname
+    suffix && hostname === suffix
+      ? ''
+      : suffix && hostname.endsWith(`.${suffix}`)
+        ? hostname.slice(0, -(suffix.length + 1))
+        : hostname
   const normalizedHost = normalizeLeet(hostPrefix)
   const mainLabel = domain.split('.')[0] ?? ''
   const normalizedMainLabel = normalizeLeet(mainLabel)
 
   for (const entry of PROTECTED_BRANDS) {
-    if (entry.legitimateDomains.some((legit) => domain === legit)) {
+    if (entry.legitimateDomains.some((legit) => domain === legit || hostname === legit)) {
       continue
     }
 
@@ -570,7 +574,10 @@ export function analyzeUrlStructure(url: URL, rawUrl: string, meta: UrlMetadata)
     if (OPEN_REDIRECT_PARAM_NAMES.has(key.toLowerCase()) && /^https?:\/\//i.test(value)) {
       try {
         const embedded = new URL(value)
-        if (registrableDomain(embedded.hostname) !== meta.registrableDomain) {
+        const embeddedTarget =
+          registrableDomain(embedded.hostname) || embedded.hostname.toLowerCase()
+        const sourceTarget = meta.registrableDomain || meta.hostname
+        if (embeddedTarget && embeddedTarget !== sourceTarget) {
           indicators.push({
             id: 'open-redirect-param',
             category: 'redirects',
@@ -856,8 +863,13 @@ function analyzeRedirects(trace: HttpTraceResult, originalUrl: URL): LinkIndicat
     })
   }
 
-  const origDomain = registrableDomain(originalUrl.hostname)
-  const finalDomain = registrableDomain(trace.finalUrl.hostname)
+  const redirectDomainKey = (host: string): string => {
+    const reg = registrableDomain(host)
+    if (reg) return reg
+    return isIpHost(host) || isLocalHostname(host) ? host.toLowerCase() : ''
+  }
+  const origDomain = redirectDomainKey(originalUrl.hostname)
+  const finalDomain = redirectDomainKey(trace.finalUrl.hostname)
   if (origDomain && finalDomain && finalDomain !== origDomain) {
     const finalTrusted = isTrustedHost(trace.finalUrl.hostname)
     indicators.push({
@@ -1316,10 +1328,19 @@ async function fetchJsonWithTimeout(
 async function fetchDomainIntel(
   domain: string,
   options: LinkAnalysisOptions,
-  isPrivateSuffix = false
+  domainInfo: DomainSuffixInfo = parseDomainInfo(domain)
 ): Promise<DomainIntelMetadata | null> {
   if (options.enableRdap !== true) return null
-  if (!domain || isPrivateSuffix || isIpHost(domain) || isLocalHostname(domain)) return null
+  if (
+    !domain ||
+    !domainInfo.registrableDomain ||
+    !domainInfo.isIcann ||
+    domainInfo.isPrivateSuffix ||
+    isIpHost(domain) ||
+    isLocalHostname(domain)
+  ) {
+    return null
+  }
 
   const base = (options.rdapEndpoint ?? 'https://rdap.org/domain').replace(/\/+$/, '')
   try {
@@ -1497,7 +1518,12 @@ export async function analyzeLink(
   const targetUrlStr = targetUrl.toString()
   const targetUrlMetadata =
     probeTrace && targetUrlStr !== trimmed ? parseUrlMetadata(targetUrl, targetUrlStr) : urlMetadata
-  const canQueryRdap = useRdap && !targetUrlMetadata.isPrivateSuffix
+  const targetDomainInfo = parseDomainInfo(targetUrl.hostname)
+  const canQueryRdap =
+    useRdap &&
+    Boolean(targetDomainInfo.registrableDomain) &&
+    targetDomainInfo.isIcann &&
+    !targetDomainInfo.isPrivateSuffix
 
   const [traceOutcome, dnsOutcome, rdapOutcome] = await Promise.all([
     probeTrace
@@ -1506,14 +1532,14 @@ export async function analyzeLink(
         ? traceRedirectsAndHeaders(trimmed, timeoutMs)
         : Promise.resolve(emptyTrace),
     useDns
-      ? collectDnsMetadata(targetUrl.hostname, targetUrlMetadata.registrableDomain, resolver)
+      ? collectDnsMetadata(
+          targetUrl.hostname,
+          targetUrlMetadata.registrableDomain || targetUrl.hostname,
+          resolver
+        )
       : Promise.resolve({ ips: [], dns: emptyDnsMetadata() }),
     canQueryRdap
-      ? fetchDomainIntel(
-          targetUrlMetadata.registrableDomain,
-          options,
-          Boolean(targetUrlMetadata.isPrivateSuffix)
-        )
+      ? fetchDomainIntel(targetDomainInfo.registrableDomain, options, targetDomainInfo)
       : Promise.resolve(null)
   ])
 

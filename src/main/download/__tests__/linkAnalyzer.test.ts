@@ -217,25 +217,134 @@ describe('pure URL and IP helpers', () => {
     assert.ok(!isPrivateOrReservedIp('93.184.216.34'))
   })
 
-  it('extracts TLDs, PSL registrable domains, and trusted hosts', () => {
-    assert.equal(extractTld('phish.tk'), '.tk')
-    assert.equal(extractTld('127.0.0.1'), '')
-    assert.equal(registrableDomain('login.paypal.com.evil.co.uk'), 'evil.co.uk')
-    assert.equal(registrableDomain('dl.google.com'), 'google.com')
-    assert.equal(registrableDomain('evil.github.io'), 'evil.github.io')
-    assert.equal(registrableDomain('sub.evil.github.io'), 'evil.github.io')
-    assert.equal(registrableDomain('phish.pages.dev'), 'phish.pages.dev')
-    assert.equal(registrableDomain('my-app.vercel.app'), 'my-app.vercel.app')
-    assert.equal(
-      registrableDomain('bucket.s3.us-east-1.amazonaws.com'),
-      'bucket.s3.us-east-1.amazonaws.com'
-    )
-    assert.equal(registrableDomain('www.ck'), 'www.ck')
-    assert.equal(parseDomainInfo('evil.github.io').isPrivateSuffix, true)
-    assert.equal(parseDomainInfo('evil.co.uk').isPrivateSuffix, false)
-    assert.ok(isTrustedHost('objects.githubusercontent.com'))
-    assert.ok(!isTrustedHost('github.com.evil.com'))
-    assert.ok(!isTrustedHost('evil.s3.amazonaws.com'))
+  it('extracts TLDs, comprehensive PSL registrable domains, and trusted hosts offline', () => {
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = (() => {
+      throw new Error('PSL operations must never trigger network requests')
+    }) as typeof fetch
+
+    try {
+      assert.equal(extractTld('phish.tk'), '.tk')
+      assert.equal(extractTld('127.0.0.1'), '')
+
+      const cases: Array<[string, string]> = [
+        ['example.com', 'example.com'],
+        ['www.example.com', 'example.com'],
+        ['login.example.co.uk', 'example.co.uk'],
+        ['evil.github.io', 'evil.github.io'],
+        ['sub.evil.github.io', 'evil.github.io'],
+        ['evil.pages.dev', 'evil.pages.dev'],
+        ['evil.vercel.app', 'evil.vercel.app'],
+        ['evil.netlify.app', 'evil.netlify.app'],
+        ['evil.blogspot.com', 'evil.blogspot.com'],
+        ['a.b.ck', 'a.b.ck'],
+        ['www.ck', 'www.ck'],
+        ['www.city.kawasaki.jp', 'city.kawasaki.jp'],
+        ['login.paypal.com.evil.co.uk', 'evil.co.uk'],
+        ['dl.google.com', 'google.com'],
+        ['bucket.s3.us-east-1.amazonaws.com', 'bucket.s3.us-east-1.amazonaws.com'],
+        ['WWW.EXAMPLE.COM', 'example.com'],
+        ['SUB.EVIL.GITHUB.IO', 'evil.github.io'],
+        ['www.example.com.', 'example.com'],
+        ['sub.evil.github.io.', 'evil.github.io'],
+        ['www.city.kawasaki.jp.', 'city.kawasaki.jp'],
+        ['sub.münchen.de', 'münchen.de'],
+        ['sub.пример.рф', 'пример.рф'],
+        ['sub.中国.中国', '中国.中国'],
+        ['xn--pple-43d.com', 'xn--pple-43d.com'],
+        ['sub.xn--mnchen-3ya.de', 'xn--mnchen-3ya.de'],
+        ['sub.xn--e1afmkfd.xn--p1ai', 'xn--e1afmkfd.xn--p1ai']
+      ]
+      for (const [input, expected] of cases) {
+        assert.equal(registrableDomain(input), expected, `registrableDomain(${input})`)
+      }
+
+      const emptyInputs = [
+        '',
+        '   ',
+        '127.0.0.1',
+        '93.184.216.34',
+        '::1',
+        '[::1]',
+        '[2001:db8::1]',
+        'localhost',
+        'sub.localhost',
+        'printer.local',
+        'api.internal',
+        'app.test',
+        '-bad.com',
+        'bad-.com',
+        'bad..example.com',
+        '.example.com',
+        'bad_host.com',
+        'bad.com:8080',
+        'invalid',
+        'https://example.com/path',
+        'com',
+        'co.uk',
+        'github.io',
+        'pages.dev',
+        'vercel.app',
+        'b.ck',
+        'kawasaki.jp'
+      ]
+      for (const input of emptyInputs) {
+        assert.equal(
+          registrableDomain(input),
+          '',
+          `expected empty registrableDomain for "${input}"`
+        )
+      }
+
+      const ghInfo = parseDomainInfo('evil.github.io')
+      assert.equal(ghInfo.publicSuffix, 'github.io')
+      assert.equal(ghInfo.registrableDomain, 'evil.github.io')
+      assert.equal(ghInfo.isPrivateSuffix, true)
+      assert.equal(ghInfo.isIcann, false)
+
+      const ukInfo = parseDomainInfo('login.example.co.uk')
+      assert.equal(ukInfo.publicSuffix, 'co.uk')
+      assert.equal(ukInfo.registrableDomain, 'example.co.uk')
+      assert.equal(ukInfo.isPrivateSuffix, false)
+      assert.equal(ukInfo.isIcann, true)
+
+      const kawasakiInfo = parseDomainInfo('www.city.kawasaki.jp')
+      assert.equal(kawasakiInfo.publicSuffix, 'kawasaki.jp')
+      assert.equal(kawasakiInfo.registrableDomain, 'city.kawasaki.jp')
+      assert.equal(kawasakiInfo.isPrivateSuffix, false)
+      assert.equal(kawasakiInfo.isIcann, true)
+
+      const ckExceptionInfo = parseDomainInfo('www.ck')
+      assert.equal(ckExceptionInfo.publicSuffix, 'ck')
+      assert.equal(ckExceptionInfo.registrableDomain, 'www.ck')
+      assert.equal(ckExceptionInfo.isIcann, true)
+
+      const ckWildcardInfo = parseDomainInfo('a.b.ck')
+      assert.equal(ckWildcardInfo.publicSuffix, 'b.ck')
+      assert.equal(ckWildcardInfo.registrableDomain, 'a.b.ck')
+      assert.equal(ckWildcardInfo.isIcann, true)
+
+      const bareSuffixInfo = parseDomainInfo('github.io')
+      assert.equal(bareSuffixInfo.publicSuffix, 'github.io')
+      assert.equal(bareSuffixInfo.registrableDomain, '')
+      assert.equal(bareSuffixInfo.isPrivateSuffix, false)
+      assert.equal(bareSuffixInfo.isIcann, false)
+
+      assert.ok(isTrustedHost('objects.githubusercontent.com'))
+      assert.ok(!isTrustedHost('github.com.evil.com'))
+      assert.ok(!isTrustedHost('evil.s3.amazonaws.com'))
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+
+  it('does not treat a bare public suffix hostname like github.io as brand impersonation', () => {
+    const parsed = new URL('https://github.io/file.bin')
+    const meta = parseUrlMetadata(parsed, parsed.toString())
+    assert.equal(meta.registrableDomain, '')
+    assert.equal(parseDomainInfo('github.io').publicSuffix, 'github.io')
+    const indicators = analyzeUrlStructure(parsed, parsed.toString(), meta)
+    assert.ok(!indicators.some((i) => i.id === 'brand-impersonation'))
   })
 
   it('computes highestRisk and bounded risk scores', () => {
@@ -671,7 +780,20 @@ describe('opt-in analyzeLink integration against local HTTP, TLS, DNS, and RDAP'
         res.writeHead(302, { Location: `/hop/${currentHop + 1}` }).end()
         return
       }
-      if (req.url === '/domain/github.io') {
+      if (req.url === '/domain/missing-reg.org') {
+        res.writeHead(200, { 'Content-Type': 'application/rdap+json' }).end(
+          JSON.stringify({
+            status: ['active'],
+            events: [{ eventAction: 'expiration', eventDate: '2028-01-01T00:00:00Z' }]
+          })
+        )
+        return
+      }
+      if (
+        req.url === '/domain/github.io' ||
+        req.url === '/domain/pages.dev' ||
+        req.url === '/domain/vercel.app'
+      ) {
         res.writeHead(200, { 'Content-Type': 'application/rdap+json' }).end(
           JSON.stringify({
             events: [{ eventAction: 'registration', eventDate: '2013-01-01T00:00:00Z' }]
@@ -697,17 +819,57 @@ describe('opt-in analyzeLink integration against local HTTP, TLS, DNS, and RDAP'
         result.indicators.some((i) => i.id === 'newly-registered-domain' && i.risk === 'high')
       )
 
-      const hitsBeforeGh = rdapHits
-      const ghPages = await analyzeLink('https://attacker.github.io/payload.bin', {
+      for (const tenantUrl of [
+        'https://malicious.github.io/payload.bin',
+        'https://sub.malicious.pages.dev/payload.bin',
+        'https://evil.vercel.app/payload.bin'
+      ]) {
+        const baseline = await analyzeLink(tenantUrl, {
+          timeoutMs: 500,
+          enableHttpFetch: false,
+          enableDns: true,
+          enableRdap: false,
+          dnsResolver: makeMockDns()
+        })
+        const hitsBeforeTenant = rdapHits
+        const withRdap = await analyzeLink(tenantUrl, {
+          timeoutMs: 500,
+          enableHttpFetch: false,
+          enableDns: true,
+          enableRdap: true,
+          rdapEndpoint: `http://127.0.0.1:${rdap.port}/domain`,
+          dnsResolver: makeMockDns()
+        })
+        assert.equal(
+          rdapHits,
+          hitsBeforeTenant,
+          `${tenantUrl} must not query hosting provider RDAP`
+        )
+        assert.equal(withRdap.domainIntel, null)
+        assert.ok(!withRdap.indicators.some((i) => i.id === 'established-domain'))
+        assert.equal(withRdap.riskScore, baseline.riskScore)
+      }
+
+      const missingRegBaseline = await analyzeLink('https://missing-reg.org/file.bin', {
         timeoutMs: 500,
+        enableHttpFetch: false,
+        enableDns: true,
+        enableRdap: false,
+        dnsResolver: makeMockDns()
+      })
+      const missingReg = await analyzeLink('https://missing-reg.org/file.bin', {
+        timeoutMs: 500,
+        enableHttpFetch: false,
         enableDns: true,
         enableRdap: true,
         rdapEndpoint: `http://127.0.0.1:${rdap.port}/domain`,
         dnsResolver: makeMockDns()
       })
-      assert.equal(rdapHits, hitsBeforeGh, '*.github.io must not look up github.io RDAP')
-      assert.equal(ghPages.domainIntel, null)
-      assert.ok(!ghPages.indicators.some((i) => i.id === 'established-domain'))
+      assert.equal(missingReg.domainIntel?.registrableDomain, 'missing-reg.org')
+      assert.equal(missingReg.domainIntel?.createdDate, null)
+      assert.equal(missingReg.domainIntel?.domainAgeDays, null)
+      assert.ok(!missingReg.indicators.some((i) => i.id === 'established-domain'))
+      assert.equal(missingReg.riskScore, missingRegBaseline.riskScore)
 
       const hitsBeforeEndless = rdapHits
       const endless = await analyzeLink('https://infinite-redir.org/file.bin', {

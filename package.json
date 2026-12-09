@@ -48,6 +48,7 @@
     "qrcode": "^1.5.4",
     "react-day-picker": "^10.0.2",
     "telegram": "^2.26.22",
+    "tldts": "^7.6.6",
     "webtorrent": "3.0.21",
     "zustand": "^5.0.15"
   },
