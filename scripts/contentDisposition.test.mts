@@ -22,6 +22,11 @@ test('ISO-8859-1 filename* still wins over RFC 2047 filename', () => {
   assert.equal(parseContentDispositionFilename(d), '\u00a3 rates.txt')
 })
 
+test('an undecodable filename* falls back to a usable filename=', () => {
+  const d = 'attachment; filename*=UTF-8\'\'caf%E9.pdf; filename="caf\u00e9.pdf"'
+  assert.equal(parseContentDispositionFilename(d), 'caf\u00e9.pdf')
+})
+
 test('plain filenames are unchanged', () => {
   assert.equal(parseContentDispositionFilename('attachment; filename="report.pdf"'), 'report.pdf')
   assert.equal(decodeRfc2047Filename('report.pdf'), 'report.pdf')
