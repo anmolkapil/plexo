@@ -1,11 +1,13 @@
 /* eslint-disable @typescript-eslint/no-unused-vars, @typescript-eslint/no-empty-function --
    the double's shape: interface-conforming args it doesn't need, and steps that are no-ops. */
 import type {
+  ProxyConfig,
   TelegramAuthState,
   TelegramCredentials,
   TelegramMediaItem,
   TelegramMediaPage,
-  TelegramMediaType
+  TelegramMediaType,
+  TelegramProxyConfig
 } from '../../shared/types'
 import { testKnobs } from '../testKnobs'
 import type { TelegramFileSource } from '../download/telegramTransfer'
@@ -207,14 +209,29 @@ export class FakeTelegramService implements TelegramServiceApi {
     }
   }
 
+  setProxy(
+    _proxy: TelegramProxyConfig | undefined,
+    _perNetwork: Record<string, ProxyConfig>
+  ): void {}
+
+  setNetworks(_networks: unknown): void {}
+
+  /** The fake has no sockets to route: it remembers which networks were asked for, so a test
+   * can tell the pick reached it. */
+  readonly openedNetworks: string[][] = []
+
   async fileSource(messageId: number): Promise<TelegramFileSource> {
     const file = FAKE_MEDIA.find((entry) => entry.messageId === messageId)
     if (!file)
       throw new TelegramFileError('missing', "That message's media is gone from Saved Messages.")
     const source = new FakeFileSource(file)
+    const opened = this.openedNetworks
     return {
       get unknownSize(): boolean {
         return source.unknownSize
+      },
+      open: async (networkIds: string[]): Promise<void> => {
+        opened.push(networkIds)
       },
       request: (offset: number, limit: number, signal?: AbortSignal) =>
         source.request(offset, limit, signal),

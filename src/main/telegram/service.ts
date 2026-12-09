@@ -15,12 +15,17 @@ import { readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { TelegramFileSource } from '../download/telegramTransfer'
 import { TelegramFileError } from '../download/telegramTransfer'
+import type { NetworkMonitor } from '../network/interfaces'
+import type { ProxyInterface } from 'telegram/network/connection/TCPMTProxy'
+import { makeRoutedConnectionClass, type TelegramRouter } from './routedSocket'
 import type {
+  ProxyConfig,
   TelegramAuthState,
   TelegramCredentials,
   TelegramMediaItem,
   TelegramMediaPage,
-  TelegramMediaType
+  TelegramMediaType,
+  TelegramProxyConfig
 } from '../../shared/types'
 
 /**
@@ -38,6 +43,10 @@ const LIST_PAGE = 50
 /** Independent connections a download may open to its file's data center, all under the one
  * login — the shape of a fast download in Telegram's own desktop client. */
 const FILE_SENDER_POOL = 8
+
+/** Above this many connections on one network, a new reader gets the busiest network's less
+ * loaded connection rather than another one of its own. */
+const SENDERS_PER_NETWORK = Math.max(1, Math.floor(FILE_SENDER_POOL / 2))
 
 /** Plexo's own api credentials, replaced into release builds at build time (see
  * electron.vite.config.ts). When present, signing in needs only a phone or the QR — the api
@@ -314,11 +323,24 @@ export interface TelegramServiceApi {
     mediaType: TelegramMediaType
   }>
   fileSource(messageId: number): Promise<TelegramFileSource>
+  /** The proxies every connection uses from now on — one route for signing in and listing,
+   * and a per-network one for each download reader. A changed route drops the client so the
+   * next request reconnects through it. */
+  setProxy(global: TelegramProxyConfig | undefined, perNetwork: Record<string, ProxyConfig>): void
+  /** The networks, so a reader picks the one it binds to. */
+  setNetworks(networks: NetworkMonitor): void
 }
 
 export class TelegramService implements TelegramServiceApi {
   private client?: TelegramClient
   private credentials?: TelegramCredentials
+  /** The proxy sign-in, listing and downloads without a picked network go through. */
+  private proxy?: TelegramProxyConfig
+  /** Each network's proxy, by interface id (see NetworkPreference.proxy): a download reader
+   * attributed to that network connects through it, or binds to the interface directly. */
+  private networkProxies: Record<string, ProxyConfig> = {}
+  /** The networks themselves, for binding a reader's connection to one. */
+  private networks?: NetworkMonitor
   private phoneCodeHash?: string
   /** The live QR sign-in, so switching to the phone flow or signing out can stop its polling. */
   private qrAbort?: AbortController
@@ -380,6 +402,70 @@ export class TelegramService implements TelegramServiceApi {
     this.onChange?.(this.authState())
   }
 
+  /** The proxy as GramJS takes it, or undefined for a direct connection. An MTProto proxy
+   * without a secret can't be used at all: GramJS would throw on it, so the setting is simply
+   * not applied (the dialog says so). */
+  private gramjsProxy(): ProxyInterface | undefined {
+    const proxy = this.proxy
+    if (!proxy?.enabled || !proxy.host) return undefined
+    if (proxy.type === 'mtproto') {
+      if (!proxy.secret?.trim()) return undefined
+      return { MTProxy: true, ip: proxy.host, port: proxy.port, secret: proxy.secret.trim() }
+    }
+    return {
+      ip: proxy.host,
+      port: proxy.port,
+      socksType: proxy.type === 'socks4' ? 4 : 5,
+      ...(proxy.username ? { username: proxy.username } : {}),
+      ...(proxy.password ? { password: proxy.password } : {})
+    }
+  }
+
+  /** A changed route has to reach connections built from now on, and the live client's
+   * connections would keep using the old one, so a real change drops the client (the stored
+   * session reconnects through the new route on the next request, as after a restart). An open
+   * download's readers keep their own connections and are not disturbed. */
+  setProxy(global: TelegramProxyConfig | undefined, perNetwork: Record<string, ProxyConfig>): void {
+    const globalChanged = JSON.stringify(this.proxy ?? null) !== JSON.stringify(global ?? null)
+    this.proxy = global
+    this.networkProxies = perNetwork
+    // Only the global route is baked into the client: a per-network change reaches the next
+    // download's connections, and an open one keeps its readers.
+    if (!globalChanged) return
+    const client = this.client
+    this.client = undefined
+    void client?.destroy().catch(() => {})
+  }
+
+  /** The networks as the app knows them, so a reader can bind to one that isn't proxied. */
+  setNetworks(networks: NetworkMonitor): void {
+    this.networks = networks
+  }
+
+  private router(networkId?: string): TelegramRouter {
+    return {
+      networks: this.networks,
+      networkId,
+      proxy: () => (this.proxy?.enabled ? this.telegramProxyAsNetworkProxy(this.proxy) : undefined),
+      proxyFor: (id) => this.networkProxies[id]
+    }
+  }
+
+  /** The global Telegram proxy as the shape a network's proxy has, so one connectThrough (or
+   * proxyTunnel) call serves both. MTProto has no HTTP-tunnel equivalent: it keeps GramJS'
+   * own path (socket: undefined), where the client's proxy is baked in. */
+  private telegramProxyAsNetworkProxy(proxy: TelegramProxyConfig): ProxyConfig | undefined {
+    if (proxy.type === 'mtproto') return undefined
+    return {
+      enabled: true,
+      type: proxy.type,
+      host: proxy.host,
+      port: proxy.port,
+      ...(proxy.username ? { username: proxy.username } : {}),
+      ...(proxy.password ? { password: proxy.password } : {})
+    }
+  }
+
   private async openWithSession(session: string): Promise<TelegramClient> {
     if (!this.credentials) throw new Error('Telegram credentials are missing.')
     const client = new TelegramClient(
@@ -388,7 +474,8 @@ export class TelegramService implements TelegramServiceApi {
       this.credentials.apiHash,
       {
         connectionRetries: 3,
-        autoReconnect: true
+        autoReconnect: true,
+        ...(this.gramjsProxy() ? { proxy: this.gramjsProxy() } : {})
       }
     )
     client.setLogLevel(LogLevel.ERROR)
@@ -800,6 +887,8 @@ export class TelegramService implements TelegramServiceApi {
       sender: MTProtoSender
       owned: boolean
       load: number
+      /** The network it was opened on; '' for one on the OS route. */
+      networkId: string
     }
     const pool: Connection[] = []
     let sourceDisposed = false
@@ -812,24 +901,48 @@ export class TelegramService implements TelegramServiceApi {
       }
     }
 
+    /** One connection per network the caller names, so each reader that picks a network finds
+     * one ready. Repeated calls add only the networks not yet in the pool. */
+    const openNetworks = async (networkIds: string[]): Promise<void> => {
+      if (sourceDisposed) return
+      if (!located) located = await locateNow()
+      const wanted = networkIds.length > 0 ? networkIds : ['']
+      for (const networkId of wanted) {
+        if (pool.some((entry) => entry.networkId === networkId)) continue
+        const created = await this.createSender(located.dcId, networkId || undefined)
+        pool.push({ sender: created.sender, owned: created.owned, load: 0, networkId })
+      }
+    }
+
     const requestChunk = async (
       offset: number,
       limit: number,
-      guard: AbortSignal
+      guard: AbortSignal,
+      networkId: string
     ): Promise<Buffer> => {
       // A connection with nothing in flight takes the chunk without an await in between, so
       // simultaneous readers spread out instead of piling onto the same one.
       let entry: Connection | undefined
+      let onNetwork = 0
       for (const candidate of pool) {
+        if (candidate.networkId !== networkId) continue
+        onNetwork += 1
         if (candidate.load === 0) {
           entry = candidate
           break
         }
         if (!entry || candidate.load < entry.load) entry = candidate
       }
-      if (!entry || (entry.load >= 1 && pool.length < FILE_SENDER_POOL)) {
-        const created = await this.createSender(located!.dcId)
-        entry = { sender: created.sender, owned: created.owned, load: 0 }
+      if (!entry && onNetwork < SENDERS_PER_NETWORK) {
+        const created = await this.createSender(located!.dcId, networkId || undefined)
+        entry = { sender: created.sender, owned: created.owned, load: 0, networkId }
+        pool.push(entry)
+      }
+      if (!entry) entry = pool.find((candidate) => candidate.networkId === networkId)
+      if (!entry) {
+        // Nobody else is up to take this: open one connection here regardless of the cap.
+        const created = await this.createSender(located!.dcId, networkId || undefined)
+        entry = { sender: created.sender, owned: created.owned, load: 0, networkId }
         pool.push(entry)
       }
       entry.load += 1
@@ -868,6 +981,7 @@ export class TelegramService implements TelegramServiceApi {
       get unknownSize(): boolean {
         return located?.size === null
       },
+      open: openNetworks,
       dispose: async (): Promise<void> => {
         sourceDisposed = true
         await disposePool()
@@ -878,7 +992,12 @@ export class TelegramService implements TelegramServiceApi {
         // telegramTransfer.ts.
         located = await locateNow()
       },
-      async request(offset: number, limit: number, signal: AbortSignal): Promise<Buffer> {
+      async request(
+        offset: number,
+        limit: number,
+        signal: AbortSignal,
+        networkId = ''
+      ): Promise<Buffer> {
         if (sourceDisposed) {
           throw new TelegramFileError('other', 'This download was stopped.')
         }
@@ -887,7 +1006,7 @@ export class TelegramService implements TelegramServiceApi {
         // on this connection if it recovers, or the pool replaces it if it doesn't.
         const guard = AbortSignal.any([signal, AbortSignal.timeout(30_000)])
         try {
-          return await requestChunk(offset, limit, guard)
+          return await requestChunk(offset, limit, guard, networkId)
         } catch (error) {
           if (error instanceof TelegramFileError || signal.aborted) throw error
           if (isAuthLossError(error)) {
@@ -906,7 +1025,7 @@ export class TelegramService implements TelegramServiceApi {
             // The connections target the wrong DC now: drop them and follow the file.
             await disposePool()
             located = { ...located!, dcId: error.newDc }
-            return await requestChunk(offset, limit, guard)
+            return await requestChunk(offset, limit, guard, networkId)
           }
           throw asFileError(error)
         }
@@ -954,7 +1073,10 @@ export class TelegramService implements TelegramServiceApi {
    * writes the authorization handshake into a shared init object, so several connections
    * created at once clobber each other's handshake (AUTH_BYTES_INVALID). Falls back to the
    * client's shared pooled sender when any of this fails. */
-  private async createSender(dcId: number): Promise<{ sender: MTProtoSender; owned: boolean }> {
+  private async createSender(
+    dcId: number,
+    networkId?: string
+  ): Promise<{ sender: MTProtoSender; owned: boolean }> {
     const client = await this.ready()
     const internals = client as unknown as {
       _createExportedSender(dcId: number): MTProtoSender
@@ -981,12 +1103,23 @@ export class TelegramService implements TelegramServiceApi {
       // instead, as the client's own connect helper does.
       const hasKey = !!sender.authKey?.getKey()
       const dc = await client.getDC(dcId, hasKey)
-      const connection = new internals._connection({
+      // A reader bound to a network builds its own connection class, whose socket factory
+      // routes through that network (and its proxy); otherwise the client's own class, whose
+      // socket factory the global proxy already covers.
+      const ConnectionClass: typeof internals._connection = networkId
+        ? (makeRoutedConnectionClass(
+            internals._connection,
+            this.router(networkId)
+          ) as typeof internals._connection)
+        : internals._connection
+      const connection = new ConnectionClass({
         ip: dc.ipAddress,
         port: dc.port,
         dcId,
         loggers: internals._log,
-        proxy: internals._proxy,
+        // A routed connection tunnels through the network's proxy itself; the client's own
+        // class takes the global proxy the client was built with.
+        proxy: networkId ? undefined : internals._proxy,
         testServers: internals.testServers,
         socket: internals.networkSocket
       })

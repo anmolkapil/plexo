@@ -1,4 +1,9 @@
-import type { TelegramAuthState, TelegramMediaItem, TelegramMediaType } from '@shared/types'
+import type {
+  TelegramAuthState,
+  TelegramMediaItem,
+  TelegramMediaType,
+  TelegramProxyConfig
+} from '@shared/types'
 import { cn } from 'cn'
 import {
   Clapperboard,
@@ -7,14 +12,18 @@ import {
   FolderOpen,
   Image as ImageIcon,
   Music,
+  Pencil,
   RotateCw,
   Send,
   Smile,
   X
 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useNetworkVisuals } from '../hooks/useNetworkVisuals'
 import { useAppStore } from '../store/useAppStore'
 import { describeError, formatBytes, formatWhen } from '../utils/format'
+import { NetworkEditPopover } from './NetworkEditPopover'
+import { TelegramProxyPopover } from './TelegramProxyPopover'
 import { Button } from './ui/button'
 import { Checkbox } from './ui/checkbox'
 import { Dialog, DialogContent, DialogTitle } from './ui/dialog'
@@ -28,6 +37,17 @@ import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip'
 export function TelegramDialog(): React.JSX.Element {
   const open = useAppStore((store) => store.telegramOpen)
   const close = useAppStore((store) => store.closeTelegram)
+  const [proxy, setProxy] = useState<TelegramProxyConfig | undefined>(undefined)
+  const reloadProxy = useCallback(() => {
+    void window.plexo
+      .telegramProxyState()
+      .then(setProxy)
+      .catch(() => {})
+  }, [])
+
+  useEffect(() => {
+    if (open) reloadProxy()
+  }, [open, reloadProxy])
 
   return (
     <Dialog open={open} disablePointerDismissal onOpenChange={(next) => !next && close()}>
@@ -35,13 +55,21 @@ export function TelegramDialog(): React.JSX.Element {
         showCloseButton={false}
         className="flex max-h-[calc(100%-2rem)] flex-col gap-0 p-0 sm:max-w-[560px]"
       >
-        {open && <TelegramPanel onDone={close} />}
+        {open && <TelegramPanel onDone={close} proxy={proxy} reloadProxy={reloadProxy} />}
       </DialogContent>
     </Dialog>
   )
 }
 
-function TelegramPanel({ onDone }: { onDone: () => void }): React.JSX.Element {
+function TelegramPanel({
+  onDone,
+  proxy,
+  reloadProxy
+}: {
+  onDone: () => void
+  proxy: TelegramProxyConfig | undefined
+  reloadProxy: () => void
+}): React.JSX.Element {
   const [auth, setAuth] = useState<TelegramAuthState | null>(null)
 
   useEffect(() => {
@@ -62,6 +90,30 @@ function TelegramPanel({ onDone }: { onDone: () => void }): React.JSX.Element {
         <div className="flex items-center justify-between gap-3">
           <DialogTitle>Telegram — Saved Messages</DialogTitle>
           <div className="flex items-center gap-1">
+            <TelegramProxyPopover
+              proxy={proxy}
+              onSaved={reloadProxy}
+              trigger={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  aria-label={
+                    proxy?.enabled && proxy.host
+                      ? `Telegram proxy (${proxy.type.toUpperCase()}) — change it`
+                      : 'Set a Telegram proxy'
+                  }
+                  className={cn(
+                    'font-mono text-[9px] uppercase tracking-[0.04em]',
+                    proxy?.enabled && proxy.host
+                      ? 'bg-foreground/10 text-foreground hover:bg-foreground/15'
+                      : 'text-muted-foreground hover:text-foreground'
+                  )}
+                >
+                  {proxy?.enabled && proxy.host ? `PROXY · ${proxy.type}` : 'Proxy'}
+                </Button>
+              }
+            />
             {auth?.signedIn && <SignOut />}
             <Button
               type="button"
@@ -376,6 +428,19 @@ function SavedMessagesBrowser({ onDone }: { onDone: () => void }): React.JSX.Ele
   const setDestinationDir = useAppStore((store) => store.setDestinationDir)
   const interfaces = useAppStore((store) => store.interfaces)
   const loadInterfaces = useAppStore((store) => store.loadInterfaces)
+  const networkPreferences = useAppStore((store) => store.networkPreferences)
+  const networkVisual = useNetworkVisuals()
+  // The network rows work as New download's chips do: everything starts picked, and picking
+  // one back on. A chosen network's proxy rides its reader's connection (main/telegram).
+  const [deselected, setDeselected] = useState<Set<string>>(() => new Set())
+  const chosen = interfaces.filter((iface) => !deselected.has(iface.id))
+  const toggleNetwork = (id: string): void =>
+    setDeselected((previous) => {
+      const next = new Set(previous)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
 
   const [items, setItems] = useState<TelegramMediaItem[]>([])
   const [nextOffsetId, setNextOffsetId] = useState<number | undefined>(undefined)
@@ -422,7 +487,12 @@ function SavedMessagesBrowser({ onDone }: { onDone: () => void }): React.JSX.Ele
   const downloadSelected = (): void => {
     if (selected.size === 0) return
     setStarting(true)
-    const interfaceIds = interfaces.map((iface) => iface.id)
+    const interfaceIds = chosen.map((iface) => iface.id)
+    if (interfaceIds.length === 0) {
+      setStarting(false)
+      setError('Pick at least one network.')
+      return
+    }
     const picks = items.filter((item) => selected.has(item.messageId))
     for (const item of picks) {
       window.plexo
@@ -539,6 +609,90 @@ function SavedMessagesBrowser({ onDone }: { onDone: () => void }): React.JSX.Ele
             </Button>
           </div>
         )}
+      </div>
+      <div className="border-t-[0.5px] border-border px-5 py-2">
+        <div
+          className="flex flex-wrap items-center gap-1.5"
+          role="group"
+          aria-label="Download networks"
+        >
+          {interfaces.length === 0 ? (
+            <span className="font-mono text-[11px] text-muted-foreground">No networks found</span>
+          ) : (
+            interfaces.map((iface) => {
+              const visual = networkVisual(iface.id, iface.kind, iface.displayName)
+              const on = !deselected.has(iface.id)
+              const proxy = networkPreferences[iface.id]?.proxy
+              const proxyOn = Boolean(proxy?.enabled && proxy.host)
+              return (
+                <div
+                  key={iface.id}
+                  className={cn(
+                    'inline-flex h-7 items-center gap-1 rounded-full border pl-2.5 pr-1 text-[12.5px]',
+                    on
+                      ? 'border-transparent'
+                      : 'border-border text-[var(--text-secondary)] opacity-70'
+                  )}
+                  style={on ? { background: visual.bg, borderColor: visual.border } : undefined}
+                >
+                  <button
+                    type="button"
+                    aria-pressed={on}
+                    onClick={() => toggleNetwork(iface.id)}
+                    className="flex cursor-pointer items-center gap-1.5 select-none py-1 focus-visible:outline-none"
+                  >
+                    <span
+                      className="size-2 shrink-0 rounded-full"
+                      style={{ background: visual.solid }}
+                    />
+                    <span className="truncate">{visual.name}</span>
+                  </button>
+                  <NetworkEditPopover
+                    interfaceId={iface.id}
+                    interfaceKind={iface.kind}
+                    osName={iface.displayName}
+                    defaultFocusProxy={true}
+                    trigger={
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        aria-label={
+                          proxyOn
+                            ? `Configure proxy (${proxy!.type.toUpperCase()}) for ${visual.name}`
+                            : `Configure a proxy for ${visual.name}`
+                        }
+                        className={cn(
+                          'h-5 shrink-0 gap-1 rounded-full px-1.5 font-mono text-[9px] uppercase tracking-[0.04em]',
+                          proxyOn
+                            ? 'bg-foreground/10 font-semibold text-foreground hover:bg-foreground/15'
+                            : 'text-muted-foreground hover:bg-foreground/10 hover:text-foreground'
+                        )}
+                      >
+                        {proxyOn ? (
+                          <>
+                            <span>PROXY · {proxy!.type}</span>
+                            <Pencil className="size-2.5 opacity-70" />
+                          </>
+                        ) : (
+                          <>
+                            <Pencil className="size-2.5 opacity-70" />
+                            <span className="font-sans text-[10.5px] capitalize">Proxy</span>
+                          </>
+                        )}
+                      </Button>
+                    }
+                    tooltip={
+                      proxyOn
+                        ? `Proxy active (${proxy!.type.toUpperCase()} · ${proxy!.host}:${proxy!.port}) — click to configure`
+                        : `Configure a proxy for ${visual.name}`
+                    }
+                  />
+                </div>
+              )
+            })
+          )}
+        </div>
       </div>
       <div className="flex items-center gap-2 border-t-[0.5px] border-border px-5 py-3">
         <Button type="button" variant="ghost" size="xs" onClick={() => void chooseDestination()}>

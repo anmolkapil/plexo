@@ -142,3 +142,101 @@ test.describe('Telegram Saved Messages downloads', () => {
     expect(Date.now() - started).toBeGreaterThan(5_000)
   })
 })
+
+test.describe('Telegram network pick', () => {
+  test('downloads only over the networks left picked in the dialog', async ({ plexo }) => {
+    await plexo.api.updateSettings({ destinationDir: plexo.dirs.dest })
+    await plexo.relaunch()
+    await plexo.page.getByRole('button', { name: 'Telegram' }).first().click()
+    await plexo.page.locator('#tg-api-id').fill('12345')
+    await plexo.page.locator('#tg-api-hash').fill('fake-hash')
+    await plexo.page.locator('#tg-phone').fill('+1 555 010 1234')
+    await plexo.page.getByRole('button', { name: 'Send code' }).click()
+    await plexo.page.getByRole('group', { name: 'Saved Messages media' }).waitFor()
+
+    const chips = plexo.page.getByRole('group', { name: 'Download networks' })
+    const pressed = chips.locator('button[aria-pressed="true"]')
+    // One network left picked; every other is switched off before the download starts.
+    while ((await pressed.count()) > 1) await pressed.last().click()
+    await plexo.page.getByText('clip.mp4').click()
+    await plexo.page.getByRole('button', { name: /Download 1/ }).click()
+
+    const done = await plexo.waitForStatus('completed', 30_000)
+    const on = done.networks.filter((network) => network.enabled)
+    expect(on).toHaveLength(1)
+    expect(on[0].bytesDownloaded).toBe(3 * KB * KB)
+  })
+})
+
+test.describe('Telegram proxy settings', () => {
+  test('the dialog sets an MTProto proxy from the form', async ({ plexo }) => {
+    await plexo.page.getByRole('button', { name: 'Telegram' }).first().click()
+    await plexo.page.getByRole('button', { name: 'Set a Telegram proxy' }).click()
+
+    await plexo.page.getByRole('checkbox', { name: 'Use a proxy' }).click()
+    // MTProto is the default protocol; an empty secret is refused.
+    await plexo.page.getByLabel('Proxy host').fill('proxy.example')
+    await plexo.page.getByLabel('Proxy port').fill('443')
+    await plexo.page.getByRole('button', { name: 'Save' }).click()
+    await expect(plexo.page.getByRole('alert')).toContainText('secret')
+
+    await plexo.page.getByLabel('MTProto secret').fill('dd0123456789abcdef0123456789abcdef')
+    await plexo.page.getByRole('button', { name: 'Save' }).click()
+    await expect(
+      plexo.page.getByRole('button', { name: 'Telegram proxy (MTPROTO) — change it' })
+    ).toBeVisible()
+    await expect(plexo.page.getByRole('alert')).toHaveCount(0)
+
+    const saved = await plexo.page.evaluate(() => window.plexo.telegramProxyState())
+    expect(saved).toMatchObject({
+      enabled: true,
+      type: 'mtproto',
+      host: 'proxy.example',
+      port: 443
+    })
+  })
+  test('saves an MTProto proxy, hides its password, and keeps it across a relaunch', async ({
+    plexo,
+    dirs
+  }) => {
+    await plexo.api.updateSettings({
+      telegramProxy: {
+        enabled: true,
+        type: 'mtproto',
+        host: 'proxy.example',
+        port: 443,
+        secret: 'dd0123456789abcdef0123456789abcdef'
+      }
+    })
+    const saved = JSON.parse(await readFile(join(dirs.userData, 'app-settings.json'), 'utf8'))
+    expect(saved.telegramProxy).toMatchObject({
+      enabled: true,
+      type: 'mtproto',
+      host: 'proxy.example',
+      port: 443,
+      secret: 'dd0123456789abcdef0123456789abcdef'
+    })
+    // Never sent back to the window in the clear.
+    expect(JSON.stringify(saved.telegramProxy)).not.toContain('password')
+
+    await plexo.relaunch()
+    const asWindowSeesIt = await plexo.page.evaluate(() => window.plexo.telegramProxyState())
+    expect(asWindowSeesIt).toMatchObject({
+      enabled: true,
+      type: 'mtproto',
+      host: 'proxy.example',
+      port: 443
+    })
+  })
+
+  test('a proxy turned off keeps its address and stops applying', async ({ plexo }) => {
+    await plexo.api.updateSettings({
+      telegramProxy: { enabled: true, type: 'socks5', host: '127.0.0.1', port: 1080 }
+    })
+    await plexo.api.updateSettings({
+      telegramProxy: { enabled: false, type: 'socks5', host: '127.0.0.1', port: 1080 }
+    })
+    const asWindowSeesIt = await plexo.page.evaluate(() => window.plexo.telegramProxyState())
+    expect(asWindowSeesIt).toMatchObject({ enabled: false, host: '127.0.0.1', port: 1080 })
+  })
+})
