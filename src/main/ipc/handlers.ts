@@ -21,6 +21,7 @@ import {
 import { DownloadManager } from '../download/downloadManager'
 import { getDefaultDownloadsDir, getHomeDir } from '../download/paths'
 import { listHistory } from '../download/history'
+import { analyzeLink } from '../download/linkAnalyzer'
 import { probeUrl } from '../download/probe'
 import { FakeTelegramService } from '../telegram/fake'
 import { TelegramService, type TelegramServiceApi } from '../telegram/service'
@@ -183,6 +184,8 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
         ]))
       event.returnValue = {
         v1ErrorReporting: settings.v1ErrorReporting,
+        linkSafetyEnabled: settings.linkSafetyEnabled !== false,
+        linkOnlineIntel: settings.linkOnlineIntel === true,
         reportingAvailability: reportingAvailability(),
         downloadSchedule: settings.downloadSchedule,
         homeDir: getHomeDir(),
@@ -203,6 +206,8 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
       console.error('[plexo] failed to read initial state', error)
       // No getPath() here — it may be what threw. An empty destination just keeps Start disabled.
       event.returnValue = {
+        linkSafetyEnabled: true,
+        linkOnlineIntel: false,
         reportingAvailability: 'unconfigured',
         homeDir: '',
         downloadsDir: '',
@@ -221,6 +226,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
   })
 
   handle('probeUrl', async (_event, url) => probeUrl(url))
+  handle('analyzeLink', async (_event, url, options) => analyzeLink(url, options))
   onMagnetCheckStatus((status) => {
     const window = getWindow()
     if (window && !window.isDestroyed())

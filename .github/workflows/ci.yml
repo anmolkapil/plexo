@@ -41,6 +41,9 @@ jobs:
       - name: Check formatting
         run: npm run format:check
 
+      - name: Unit tests
+        run: npm run test:unit
+
   e2e:
     name: E2E (smoke)
     runs-on: ubuntu-latest
