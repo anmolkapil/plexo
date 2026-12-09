@@ -15,7 +15,9 @@ import type { IpcContract } from '../../shared/ipc-contract'
 import {
   DEFAULT_SLOW_MODE_SPEED,
   DOWNLOADS_AT_ONCE,
+  type AppSettings,
   type InitialState,
+  type ProxyConfig,
   type ThemeSource
 } from '../../shared/types'
 import { DownloadManager } from '../download/downloadManager'
@@ -42,7 +44,8 @@ import {
   carryOverNetworkPreferences,
   loadSettings,
   networkPreferencesForWindow,
-  saveSettings
+  saveSettings,
+  telegramProxyForWindow
 } from '../settings'
 import {
   checkForUpdates,
@@ -51,6 +54,15 @@ import {
   setAutoUpdate,
   updateState
 } from '../updater'
+
+/** Each network's saved proxy, password unsealed — what a Telegram reader connects through. */
+function proxiesOf(settings: AppSettings): Record<string, ProxyConfig> {
+  return Object.fromEntries(
+    Object.entries(settings.networkPreferences ?? {})
+      .filter(([, preference]) => preference.proxy)
+      .map(([id, preference]) => [id, preference.proxy!])
+  )
+}
 
 async function openNetworkSettings(): Promise<void> {
   if (process.platform === 'win32') {
@@ -123,10 +135,19 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
       window.webContents.send(IpcChannels.telegramAuthChanged, state)
     }
   }
-  void telegram.restore().catch((error) => {
-    reportFailure('telegram', error)
-    console.error('[plexo] telegram restore', error)
-  })
+  // The saved proxy is set before the stored session reconnects — openWithSession reads it — so
+  // the first connection at launch already goes through it.
+  void loadSettings()
+    .then((settings) => {
+      telegram.setProxy(settings.telegramProxy, proxiesOf(settings))
+      telegram.setNetworks(networks)
+    })
+    .catch((error) => reportFailure('telegram', error))
+    .then(() => telegram.restore())
+    .catch((error) => {
+      reportFailure('telegram', error)
+      console.error('[plexo] telegram restore', error)
+    })
   const manager = new DownloadManager(getWindow, networks, telegram)
   // Waking from sleep, the networks may have changed without a poll in between to see it.
   powerMonitor.on('resume', () => {
@@ -160,7 +181,11 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
     if (revision === privacyRevision && choice === true) await setReporting(true)
     if (revision !== undefined && Object.keys(patch).length === 1) return
     // Read back rather than taken from the patch: what was saved is what passed the checks.
-    await manager.applySettings(await loadSettings())
+    const settings = await loadSettings()
+    await manager.applySettings(settings)
+    // A proxy change reaches Telegram as a whole: sign-in, listing and downloads all rebuild
+    // their connections through it (see TelegramService.setProxy).
+    telegram.setProxy(settings.telegramProxy, proxiesOf(settings))
   })
 
   // Answered via sendSync from the preload, which blocks the page until returnValue is set — so a
@@ -197,7 +222,10 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
         speedUnit: settings.speedUnit ?? 'bytes',
         destinationDir: destinationExists ? effectiveDir : undefined,
         defaultDestinationDir: settings.defaultDestinationDir,
-        ...(!canSealPasswords() && { noKeychain: true })
+        ...(!canSealPasswords() && { noKeychain: true }),
+        ...(settings.telegramProxy && {
+          telegramProxy: telegramProxyForWindow(settings.telegramProxy)
+        })
       } satisfies InitialState
     } catch (error) {
       console.error('[plexo] failed to read initial state', error)
@@ -371,6 +399,9 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
   })
   handle('telegramListMedia', async (_event, offsetId, limit) => {
     return telegram.listMediaPage(offsetId, limit)
+  })
+  handle('telegramProxyState', async () => {
+    return telegramProxyForWindow((await loadSettings()).telegramProxy)
   })
 
   return manager

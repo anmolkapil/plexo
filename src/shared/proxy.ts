@@ -1,6 +1,12 @@
-import type { ProxyConfig } from './types'
-
-type Endpoint = Pick<ProxyConfig, 'type' | 'host' | 'port' | 'username'>
+/** What tells one proxy from another: a password saved for one must not follow the settings to
+ * another. `type` is a string so a network proxy and a Telegram proxy (whose types differ) can
+ * both be compared. */
+interface Endpoint {
+  type: string
+  host: string
+  port: number
+  username?: string
+}
 
 /** A host as typed, compared: an IPv6 address with or without its brackets, any case. */
 function comparableHost(host: string): string {

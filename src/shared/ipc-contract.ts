@@ -9,6 +9,7 @@ import type {
   TelegramAuthState,
   TelegramCredentials,
   TelegramMediaPage,
+  TelegramProxyConfig,
   TorrentFileEntry,
   TorrentTrackersResult,
   UpdateState,
@@ -101,6 +102,8 @@ export interface IpcContract {
   telegramLogout: { args: []; result: void }
   /** One page of Saved Messages media, `offsetId` messages back (unset: the newest). */
   telegramListMedia: { args: [offsetId?: number, limit?: number]; result: TelegramMediaPage }
+  /** The Telegram proxy as the window may see it — never its password. */
+  telegramProxyState: { args: []; result: TelegramProxyConfig | undefined }
   /** The news server NZB downloads come from; null until one is set up. */
   usenetServer: { args: []; result: UsenetServer | null }
   saveUsenetServer: { args: [server: UsenetServerInput]; result: UsenetServer }

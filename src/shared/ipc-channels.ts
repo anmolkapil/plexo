@@ -50,6 +50,7 @@ export const IpcChannels = {
   telegramSubmitPassword: 'telegram:submit-password',
   telegramLogout: 'telegram:logout',
   telegramListMedia: 'telegram:list-media',
+  telegramProxyState: 'telegram:proxy-state',
   telegramAuthChanged: 'telegram:auth-changed',
   usenetServer: 'usenet:server',
   saveUsenetServer: 'usenet:save-server',

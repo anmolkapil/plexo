@@ -24,7 +24,13 @@ import {
 export interface TelegramFileSource {
   /** True when the size is unknown (a photo): requests run until an empty answer. */
   unknownSize: boolean
-  request(offset: number, limit: number, signal: AbortSignal): Promise<Buffer>
+  /** Opens the pool: one connection per entry of `networkIds`, each routed through that
+   * network (none: as the OS routes). Idempotent — the transfer calls it on every reconcile
+   * while readers run, so a network turned on mid-run gets its connections too. */
+  open(networkIds: string[]): Promise<void>
+  /** `interfaceId` is the network this reader is attributed to; its connection is the one
+   * opened on that network (see open). */
+  request(offset: number, limit: number, signal: AbortSignal, interfaceId: string): Promise<Buffer>
   /** The file's reference went stale (Telegram expires them within a day): find the file
    * again, so the next request carries a fresh one. */
   refresh(): Promise<void>
@@ -138,6 +144,12 @@ export class TelegramTransfer implements Transfer {
   reconcile(): void {
     if (this.stopped) return
     const { state } = this.runtime
+    // Runs while members are up, so a network turned on mid-run gets its connection too.
+    if (this.workers.size > 0 && state.status === 'downloading') {
+      void this.source()
+        .then((source) => this.openNetworks(source))
+        .catch(() => {})
+    }
     // A photo's size is unknown, so its one block runs sequentially; everything else splits
     // across the pool.
     const desired = photoDownload(this.runtime.requestPayload)
@@ -196,12 +208,27 @@ export class TelegramTransfer implements Transfer {
     void this.disposeSource()
   }
 
+  /** The enabled networks this download may fetch over, in the order the user picked them, as
+   * the download state already reflects that pick (the request's interfaceIds are it; see
+   * DownloadManager's start plan). */
+  private pickedNetworks(): TelegramDownloadNetwork[] {
+    return this.runtime.state.networks.filter((network) => network.enabled)
+  }
+
+  /** Opens a connection on every network the user picked, so each reader has one waiting. */
+  private openNetworks(source: TelegramFileSource): Promise<void> {
+    return source.open(this.pickedNetworks().map((network) => network.id))
+  }
+
   private addReader(): void {
     const { state } = this.runtime
     const controller = new AbortController()
+    // Round-robin over the picked networks: readers spread across them rather than piling on
+    // one, the way an HTTP download's streams do.
+    const networks = this.pickedNetworks()
     const reader: TelegramReaderState = {
       id: ++this.readerIds,
-      interfaceId: state.networks.find((network) => network.enabled)?.id ?? '',
+      interfaceId: networks.length > 0 ? networks[state.readers.length % networks.length].id : '',
       bytesDownloaded: 0,
       speedBytesPerSec: 0,
       status: 'pending'
@@ -255,6 +282,7 @@ export class TelegramTransfer implements Transfer {
     let source: TelegramFileSource
     try {
       source = await this.source()
+      await this.openNetworks(source)
     } catch (cause) {
       this.host.failDownload(describeError(cause), false, cause)
       reader.status = 'cancelled'
@@ -357,7 +385,7 @@ export class TelegramTransfer implements Transfer {
       block,
       offset,
       promise: source
-        .request(offset, this.chunkSize(block, offset), self.controller.signal)
+        .request(offset, this.chunkSize(block, offset), self.controller.signal, networkId)
         .catch((error: unknown) => (error instanceof Error ? error : new Error(String(error))))
     })
 

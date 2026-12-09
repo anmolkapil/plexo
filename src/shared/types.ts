@@ -509,6 +509,27 @@ export type DownloadUpdate =
  * kind's default. Persisted in the main process, independent of any single download. */
 export type ProxyType = 'http' | 'https' | 'socks4' | 'socks5'
 
+/** What Telegram's own client accepts: MTProto proxies (with the secret they are published
+ * with) and SOCKS4/SOCKS5. HTTP CONNECT is a Plexo download thing Telegram can't use. */
+export type TelegramProxyType = 'mtproto' | 'socks4' | 'socks5'
+
+/** The proxy every Telegram connection goes through — sign-in, the Saved Messages listing and
+ * file downloads alike. Kept apart from NetworkPreference.proxy: a Telegram session is one
+ * account on one connection, not a per-network download. */
+export interface TelegramProxyConfig {
+  enabled: boolean
+  type: TelegramProxyType
+  host: string
+  port: number
+  /** MTProto only, as published (hex or base64). Unlike a password, it is the proxy's identity
+   * and has to be reachable by the client, so it is never sealed. */
+  secret?: string
+  username?: string
+  /** Sealed in app-settings.json and never sent to the window, as a network proxy's is. */
+  password?: string
+  hasPassword?: boolean
+}
+
 export interface ProxyConfig {
   enabled: boolean
   type: ProxyType
@@ -592,6 +613,8 @@ export interface AppSettings {
   /** How speeds are shown everywhere; sizes stay in bytes either way. */
   speedUnit?: SpeedUnit
   browserExtensionUsed?: boolean
+  /** The proxy Telegram connections use (see TelegramProxyConfig). */
+  telegramProxy?: TelegramProxyConfig
 }
 
 /** bytes: MB/s. bits: Mbps, as internet plans and speed tests count them. */
@@ -624,6 +647,8 @@ export interface InitialState {
   /** This computer has no keychain to seal a proxy's password with: one typed is kept only until
    * Plexo quits (see main/settings.ts). */
   noKeychain?: boolean
+  /** The Telegram proxy as the window may see it: no password, just whether one is saved. */
+  telegramProxy?: TelegramProxyConfig
 }
 
 interface StartDownloadRequestBase {

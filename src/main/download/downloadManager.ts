@@ -1278,7 +1278,15 @@ export class DownloadManager {
         requestPayload.destinationDir,
         requestPayload.suggestedFileName
       )
-      const networks = available.map((iface) => newTelegramNetwork(iface, selected.includes(iface)))
+      // The dialog's pick, in its order: a reader with the i-th connection takes the i-th picked
+      // network, so the bytes split the way the user asked (the proxy saved on a network rides
+      // its connection — see TelegramService's routed socket).
+      const picked = requestPayload.interfaceIds
+      const ordered = [
+        ...picked.map((id) => available.find((iface) => iface.id === id)).filter(Boolean),
+        ...available.filter((iface) => !picked.includes(iface.id))
+      ] as NetworkInterfaceInfo[]
+      const networks = ordered.map((iface) => newTelegramNetwork(iface, selected.includes(iface)))
       const state: TelegramDownloadState = {
         id,
         kind: 'telegram',

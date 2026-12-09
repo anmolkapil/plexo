@@ -8,6 +8,8 @@ import {
   type NetworkPreferences,
   type ProxyConfig,
   type ProxyType,
+  type TelegramProxyConfig,
+  type TelegramProxyType,
   type ThemeSource
 } from '../shared/types'
 import { readJson, updateJson } from './jsonFile'
@@ -24,6 +26,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 const VALID_PROXY_TYPES: readonly ProxyType[] = ['http', 'https', 'socks4', 'socks5']
+
+const VALID_TELEGRAM_PROXY_TYPES: readonly TelegramProxyType[] = ['mtproto', 'socks4', 'socks5']
 
 /** A proxy as app-settings.json keeps it: its password sealed with the computer's keychain, as
  * the news server's is (see nzb/usenetServer.ts). A file saved before passwords were sealed has
@@ -134,11 +138,131 @@ function sealedFromClear({ password, ...proxy }: SavedProxy): SavedProxy {
   return sealedPassword ? { ...proxy, sealedPassword } : { ...proxy, ...(password && { password }) }
 }
 
+/** A Telegram proxy as app-settings.json keeps it: its password sealed, as a network proxy's. */
+type SavedTelegramProxy = TelegramProxyConfig & { sealedPassword?: string }
+
+const TELEGRAM_PROXY_KEY = 'telegram-proxy'
+
+function sanitizeTelegramProxy(value: unknown): SavedTelegramProxy | undefined {
+  if (!isRecord(value)) return undefined
+  const enabled = typeof value.enabled === 'boolean' ? value.enabled : false
+  const type =
+    typeof value.type === 'string' &&
+    (VALID_TELEGRAM_PROXY_TYPES as readonly string[]).includes(value.type)
+      ? (value.type as TelegramProxyType)
+      : 'mtproto'
+  const host = typeof value.host === 'string' ? value.host.trim() : ''
+  const port =
+    typeof value.port === 'number' &&
+    Number.isInteger(value.port) &&
+    value.port >= 1 &&
+    value.port <= 65535
+      ? value.port
+      : 443
+  const secret =
+    typeof value.secret === 'string' && value.secret.trim().length > 0
+      ? value.secret.trim()
+      : undefined
+  const username =
+    typeof value.username === 'string' && value.username.length > 0 ? value.username : undefined
+  const password =
+    typeof value.password === 'string' && value.password.length > 0 ? value.password : undefined
+  const sealedPassword =
+    typeof value.sealedPassword === 'string' && value.sealedPassword.length > 0
+      ? value.sealedPassword
+      : undefined
+  return {
+    enabled,
+    type,
+    host,
+    port,
+    ...(secret ? { secret } : {}),
+    ...(username ? { username } : {}),
+    ...(password ? { password } : {}),
+    ...(sealedPassword ? { sealedPassword } : {})
+  }
+}
+
+/** An MTProto proxy can't connect without its secret; a SOCKS one has no secret to need. */
+function telegramProxyComplete(proxy: TelegramProxyConfig): boolean {
+  if (!proxy.enabled || !proxy.host) return false
+  return proxy.type === 'mtproto' ? Boolean(proxy.secret?.trim()) : true
+}
+
+/** Whether this proxy can carry the connection right now — checked before the client is built. */
+export function usableTelegramProxy(proxy: TelegramProxyConfig | undefined): boolean {
+  return proxy !== undefined && telegramProxyComplete(proxy)
+}
+
+/** As the main process uses it: its password unsealed, for the connection. */
+function unsealedTelegramProxy({
+  sealedPassword,
+  password,
+  ...proxy
+}: SavedTelegramProxy): TelegramProxyConfig {
+  const known =
+    inMemory.get(TELEGRAM_PROXY_KEY) ?? (sealedPassword ? unseal(sealedPassword) : password)
+  return {
+    ...proxy,
+    ...(known ? { password: known } : {}),
+    ...(known || sealedPassword ? { hasPassword: true } : {})
+  }
+}
+
+/** What the window may see: whether there's a password, never the password itself. */
+export function telegramProxyForWindow(
+  proxy: TelegramProxyConfig | undefined
+): TelegramProxyConfig | undefined {
+  return proxy ? { ...proxy, password: undefined } : undefined
+}
+
+/** The proxy as the window sends it: a new password sealed (or, with no keychain, kept for this
+ * session), '' clearing it, and none keeping the one already saved — but only for the same
+ * proxy and username, as a network proxy's password. */
+function telegramProxyWithSavedPassword(
+  sent: unknown,
+  saved: TelegramProxyConfig | undefined
+): SavedTelegramProxy | undefined {
+  const next = sanitizeTelegramProxy(sent)
+  if (!next) return undefined
+  const { password, ...fields } = next
+  if (password === undefined && saved && sameProxyEndpoint(saved, fields)) {
+    return {
+      ...fields,
+      ...(saved.password && { password: saved.password }),
+      ...((saved as SavedTelegramProxy).sealedPassword && {
+        sealedPassword: (saved as SavedTelegramProxy).sealedPassword
+      })
+    } as SavedTelegramProxy
+  }
+  if (typeof password === 'string' && password !== '') {
+    const sealedPassword = seal(password)
+    if (sealedPassword) {
+      inMemory.delete(TELEGRAM_PROXY_KEY)
+      return { ...fields, sealedPassword }
+    }
+    inMemory.set(TELEGRAM_PROXY_KEY, password)
+    return { ...fields, password }
+  }
+  inMemory.delete(TELEGRAM_PROXY_KEY)
+  return fields
+}
+
+/** The Telegram proxy as the file keeps it: a password from before sealing, sealed now. */
+function sealedTelegramProxy(proxy: TelegramProxyConfig): SavedTelegramProxy {
+  const { password, ...rest } = proxy
+  if (!password) return rest
+  const sealedPassword = seal(password)
+  return sealedPassword ? { ...rest, sealedPassword } : { ...rest, password }
+}
+
 /** The settings as the file keeps them: no proxy password in the clear that can be sealed. */
 function passwordsSealed(settings: AppSettings): AppSettings {
-  return settings.networkPreferences
+  const next: AppSettings = settings.networkPreferences
     ? { ...settings, networkPreferences: mapProxies(settings.networkPreferences, sealedFromClear) }
     : settings
+  if (settings.telegramProxy) next.telegramProxy = sealedTelegramProxy(settings.telegramProxy)
+  return next
 }
 
 /** The networks as the window sends them, each proxy's password as the file will keep it: a new
@@ -266,6 +390,8 @@ function sanitizeSettings(parsed: unknown): AppSettings {
     settings.speedUnit = parsed.speedUnit
   }
   if (parsed.browserExtensionUsed === true) settings.browserExtensionUsed = true
+  const telegramProxy = sanitizeTelegramProxy(parsed.telegramProxy)
+  if (telegramProxy) settings.telegramProxy = telegramProxy
   return settings
 }
 
@@ -275,9 +401,13 @@ export async function loadSettings(): Promise<AppSettings> {
   // Reading can fall back to defaults; only a save must not act on a failed read.
   try {
     const settings = sanitizeSettings(await readJson(settingsPath()))
-    return settings.networkPreferences
+    const loaded = settings.networkPreferences
       ? { ...settings, networkPreferences: mapProxies(settings.networkPreferences, unsealed) }
       : settings
+    if (loaded.telegramProxy) {
+      loaded.telegramProxy = unsealedTelegramProxy(loaded.telegramProxy as SavedTelegramProxy)
+    }
+    return loaded
   } catch {
     return {}
   }
@@ -315,6 +445,13 @@ export function saveSettings(patch: unknown): Promise<void> {
         patch.networkPreferences,
         saved.networkPreferences ?? {}
       ) as NetworkPreferences
+    }
+    if (isRecord(patch) && patch.telegramProxy !== undefined) {
+      merged.telegramProxy = telegramProxyWithSavedPassword(
+        patch.telegramProxy,
+        saved.telegramProxy
+      )
+      if (!merged.telegramProxy) delete (merged as Record<string, unknown>).telegramProxy
     }
     return passwordsSealed(sanitizeSettings(merged))
   })
