@@ -13,8 +13,8 @@ import {
 import { buttonVariants } from './ui/button'
 
 /** What the dialog asks about: `remove` takes downloads off the list (their files stay), `cancel`
- * stops unfinished ones, `trash` moves their files to the Trash. */
-export type RemoveMode = 'remove' | 'cancel' | 'trash'
+ * stops unfinished ones, `trash` moves their files to the Trash, `delete` removes them for good. */
+export type RemoveMode = 'remove' | 'cancel' | 'trash' | 'delete'
 
 /** The one confirmation for taking downloads away, wherever it's asked from: a download's own
  * screen, the list's toolbar and menu, and clearing the finished list. */
@@ -84,11 +84,14 @@ function RemoveDialogBody({
     description = 'The part already downloaded will be deleted.'
     confirm = one ? 'Cancel download' : 'Cancel downloads'
     dismiss = 'Keep'
-  } else if (mode === 'trash') {
-    // Said as what it comes to: the file is deleted, into the Trash.
+  } else if (mode === 'delete') {
     title = one ? 'Delete file?' : `Delete ${count} files?`
+    description = `The ${one ? 'file' : 'files'} will be permanently deleted. This can’t be undone.`
+    confirm = one ? 'Delete' : 'Delete files'
+  } else if (mode === 'trash') {
+    title = one ? `Move to ${TRASH_NAME}?` : `Move ${count} files to ${TRASH_NAME}?`
     description = `The ${one ? 'file' : 'files'} will be moved to the ${TRASH_NAME}.`
-    confirm = one ? 'Delete file' : 'Delete files'
+    confirm = 'Recycle'
   } else {
     title = clearAll
       ? 'Clear finished list?'

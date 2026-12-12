@@ -153,9 +153,10 @@ test.describe('what each state offers', () => {
       'reveal',
       'copy',
       'remove',
+      'delete',
       'trash'
     ])
-    expect(ids([finished()])).toEqual(['open', 'reveal', 'copy', 'remove', 'trash'])
+    expect(ids([finished()])).toEqual(['open', 'reveal', 'copy', 'remove', 'delete', 'trash'])
   })
 
   test('completed but moved: nothing that needs the file', () => {
@@ -190,7 +191,7 @@ test.describe('several selected', () => {
 
   test('single-download actions are not offered for several', () => {
     const items = [finished({ id: 'a' }), finished({ id: 'b' })]
-    expect(ids(items)).toEqual(['copy', 'remove', 'trash'])
+    expect(ids(items)).toEqual(['copy', 'remove', 'delete', 'trash'])
     const failed = [
       download({
         id: 'a',
@@ -230,8 +231,8 @@ test.describe('the places that show them agree', () => {
     }
   })
 
-  test('a finished download can be removed or have its file trashed, from its own screen too', () => {
-    expect(manageActions(finished())).toEqual(['remove', 'trash'])
+  test('a finished download can be removed, deleted or recycled, from its own screen too', () => {
+    expect(manageActions(finished())).toEqual(['remove', 'delete', 'trash'])
     expect(manageActions(finished({ missing: true }))).toEqual(['remove'])
     expect(manageActions(download({ status: 'paused' }))).toEqual(['cancel'])
     expect(manageActions(download({ status: 'error', error: 'x' }))).toEqual(['remove'])
@@ -278,14 +279,14 @@ test.describe('the selection toolbar', () => {
     ).toEqual(['fix', 'remove'])
     expect(shown([finished()])).toEqual({
       buttons: ['open', 'reveal'],
-      more: ['copy', 'remove', 'trash']
+      more: ['copy', 'remove', 'delete', 'trash']
     })
   })
 
-  test('several finished: remove and trash', () => {
+  test('several finished: remove and recycle', () => {
     expect(shown([finished({ id: 'a' }), finished({ id: 'b' })])).toEqual({
       buttons: ['remove', 'trash'],
-      more: ['copy']
+      more: ['copy', 'delete']
     })
   })
 

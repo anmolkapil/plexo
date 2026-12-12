@@ -68,8 +68,10 @@ const plexoApi = {
   setDownloadNetwork: (downloadId: string, networkId: string, enabled: boolean) =>
     invoke('setDownloadNetwork', downloadId, networkId, enabled),
   cancelDownload: (downloadId: string) => invoke('cancelDownload', downloadId),
-  removeDownload: (downloadId: string, options?: { trashFile?: boolean }) =>
-    invoke('removeDownload', downloadId, options),
+  removeDownload: (
+    downloadId: string,
+    options?: { trashFile?: boolean; deleteFile?: boolean }
+  ) => invoke('removeDownload', downloadId, options),
   updateState: () => invoke('updateState'),
   downloadUpdate: () => invoke('downloadUpdate'),
   restartToUpdate: () => invoke('restartToUpdate'),

@@ -111,10 +111,18 @@ export function DownloadActionsProvider({
             .catch(fail)
         case 'cancel':
         case 'remove':
+        case 'delete':
         case 'trash':
           setDialogError(null)
           setConfirmation({
-            mode: id === 'cancel' ? 'cancel' : id === 'trash' ? 'trash' : 'remove',
+            mode:
+              id === 'cancel'
+                ? 'cancel'
+                : id === 'trash'
+                  ? 'trash'
+                  : id === 'delete'
+                    ? 'delete'
+                    : 'remove',
             items: targets,
             clearAll: false
           })
@@ -144,7 +152,10 @@ export function DownloadActionsProvider({
       } else {
         for (const item of items) {
           try {
-            await window.plexo.removeDownload(item.id, { trashFile: mode === 'trash' })
+            await window.plexo.removeDownload(item.id, {
+              trashFile: mode === 'trash',
+              deleteFile: mode === 'delete'
+            })
             useAppStore.getState().forgetDownload(item.id)
             gone.add(item.id)
           } catch (cause) {
