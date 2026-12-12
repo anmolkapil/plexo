@@ -13,8 +13,8 @@ import { ACTION_META } from './downloadActionMeta'
 import { Button } from './ui/button'
 
 /** The top of a download's own screen, laid out as the list's header is: the way back to the
- * list on the left; on the right the ways out (Cancel while it's unfinished; Remove, and Move to
- * Trash, after) and what the download can do next. They're what its row and its menu offer, from the same list. */
+ * list on the left; on the right the ways out (Cancel while it's unfinished; Remove, Delete, and
+ * Recycle, after) and what the download can do next. They're what its row and its menu offer, from the same list. */
 export function DetailHeader({ download }: { download: DownloadItem }): React.JSX.Element {
   const setView = useAppStore((store) => store.setView)
   const { perform } = useDownloadActions()

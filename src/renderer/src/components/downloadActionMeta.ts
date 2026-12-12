@@ -12,6 +12,7 @@ import {
   Radio,
   RefreshCw,
   RotateCw,
+  Recycle,
   Trash2,
   Wrench,
   X,
@@ -144,12 +145,20 @@ export const ACTION_META: Record<ActionId, ActionMeta> = {
     failure: SOMETHING_WRONG,
     icon: ListX
   },
-  trash: {
-    label: `Move file to ${TRASH_NAME}`,
-    many: (n) => `Move ${n} files to ${TRASH_NAME}`,
-    toolbar: `Move to ${TRASH_NAME}`,
+  delete: {
+    label: 'Delete',
+    many: (n) => `Delete ${n} files`,
+    toolbar: 'Delete',
     failure: SOMETHING_WRONG,
     icon: Trash2,
+    destructive: true
+  },
+  trash: {
+    label: 'Recycle',
+    many: (n) => `Recycle ${n} files`,
+    toolbar: 'Recycle',
+    failure: SOMETHING_WRONG,
+    icon: Recycle,
     destructive: true
   },
   trackers: {

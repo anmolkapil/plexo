@@ -1,4 +1,5 @@
 import { reportFailure } from '../reporting'
+import { deleteDownload } from './deleteDownload'
 import { trashDownload } from './trashDownload'
 import { describeError } from '../../shared/errors'
 import { randomUUID } from 'node:crypto'
@@ -2161,9 +2162,14 @@ export class DownloadManager {
   }
 
   /** Removes a download, cancelling one under way. A finished one's file stays where it is,
-   * unless `trashFile`: then it goes to the Trash, where the user can still get it back. The
-   * path is the download's own, never one the window names. */
-  async remove(id: string, trashFile = false): Promise<void> {
+   * unless `trashFile` (to the Trash, where the user can still get it back) or `deleteFile`
+   * (gone for good). The path is the download's own, never one the window names. */
+  async remove(
+    id: string,
+    options: { trashFile?: boolean; deleteFile?: boolean } = {}
+  ): Promise<void> {
+    const trashFile = options.trashFile === true
+    const deleteFile = options.deleteFile === true
     await this.initialization
     let runtime = this.runtimes.get(id)
     if (runtime?.state.status === 'completed') {
@@ -2182,7 +2188,7 @@ export class DownloadManager {
       await this.cancel(id)
     }
     if (runtime) {
-      if (trashFile && runtime.state.status === 'completed') {
+      if ((trashFile || deleteFile) && runtime.state.status === 'completed') {
         const owned =
           runtime.kind === 'torrent'
             ? (await this.torrentFiles(id))
@@ -2191,7 +2197,8 @@ export class DownloadManager {
             : runtime.kind === 'nzb'
               ? nzbOwnedFiles(runtime.state)
               : undefined
-        await trashDownload(runtime.state, owned)
+        if (deleteFile) await deleteDownload(runtime.state, owned)
+        else await trashDownload(runtime.state, owned)
       }
       this.runtimes.delete(id)
       this.pausedInSession.delete(id)
@@ -2204,8 +2211,11 @@ export class DownloadManager {
       return
     }
     // A finished one, from history.
-    const entry = trashFile ? await findInHistory(id) : undefined
-    if (entry && !entry.missing) await trashDownload(entry)
+    const entry = trashFile || deleteFile ? await findInHistory(id) : undefined
+    if (entry && !entry.missing) {
+      if (deleteFile) await deleteDownload(entry)
+      else await trashDownload(entry)
+    }
     await removeFromHistory([id])
     this.historyChanged()
   }
