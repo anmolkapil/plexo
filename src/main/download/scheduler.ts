@@ -41,6 +41,8 @@ export interface AttemptView {
   networkReceived?: number
   /** Called off and on its way out: its part is not split. */
   abortReason?: string | null
+  /** Holder has gone quiet or is crawling: prefer a cross-NIC handoff over waiting out a full hedge. */
+  stalled?: boolean
 }
 
 /** Bytes of a block fetched ahead of its frontier by a split that has finished or stopped, as
@@ -77,6 +79,10 @@ export interface SchedulerPolicy {
   /** The least either half of a split may be; absent, nothing is split. Each part is its own
    * request, so below this the round trip costs more than the split saves. */
   minSplitBytes?: number
+  /** When the holder is stalled and the requester is on another network, race once the holder
+   * has been going this long (defaults to half of hedgeAfterMs). Cross-NIC handoff for slow
+   * tails without duplicating every healthy block. */
+  stallHedgeAfterMs?: number
 }
 
 export interface Requester {
@@ -234,6 +240,7 @@ function nextHedgeTarget(
 
   const speedOf = (streamId: number): number =>
     state.streams.find((stream) => stream.id === streamId)?.speedBytesPerSec ?? 0
+  const stallAfter = policy.stallHedgeAfterMs ?? Math.floor(policy.hedgeAfterMs / 2)
 
   let target: HttpBlockState | undefined
   let latest = 0
@@ -251,10 +258,26 @@ function nextHedgeTarget(
     if ((state.hedgesUsed.get(index) ?? 0) >= policy.maxHedgesPerBlock) continue
     // A network that got nothing from this block won't do better on a second try.
     if (state.avoid.get(index) === who.networkId) continue
-    // Speeds only mean something once every attempt has been going a while.
-    if (racing.some((attempt) => now - attempt.startedAt < policy.hedgeAfterMs)) continue
     // A holder waiting on its writer is as slow as the disk, which another attempt can't beat.
     if (racing.some((attempt) => attempt.writeWaiting)) continue
+
+    // The holders' network may be what is slow, so a stream on another network gets the first
+    // go — unless none of those would take it either.
+    const holders = new Set(racing.map((attempt) => attempt.networkId))
+    const crossNic = !holders.has(who.networkId)
+    const stalled = racing.some((attempt) => attempt.stalled)
+    const waitMs = stalled && crossNic ? stallAfter : policy.hedgeAfterMs
+    // Speeds only mean something once every attempt has been going a while. A stalled holder on
+    // another NIC is raced sooner (cross-NIC handoff / Standby-style spare request).
+    if (racing.some((attempt) => now - attempt.startedAt < waitMs)) continue
+
+    const otherNetworkFree = state.streams.some(
+      (stream) =>
+        !holders.has(stream.interfaceId) &&
+        stream.status === 'pending' &&
+        state.avoid.get(index) !== stream.interfaceId
+    )
+    if (holders.has(who.networkId) && otherNetworkFree) continue
 
     const remaining = (primary.end ?? block.rangeEnd - block.rangeStart + 1) - block.bytesDownloaded
     if (remaining <= 0) continue
@@ -265,23 +288,14 @@ function nextHedgeTarget(
         return speed ? (remaining / speed) * 1000 : Infinity
       })
     )
-    // Worth it only if the requester would finish in under half that time. One whose speed isn't
-    // known yet races a block that needs at least hedgeAfterMs more.
+    // Worth it only if the requester would finish clearly sooner. Cross-NIC handoff of a stalled
+    // holder only needs to beat it (1.25×), not cut the ETA in half — spare work without
+    // blindly duplicating every healthy block. Unknown speed still waits out waitMs of ETA.
+    const margin = stalled && crossNic ? 1.25 : 2
     const worthIt = who.speedBytesPerSec
-      ? eta >= 2 * (policy.startupMs + (remaining / who.speedBytesPerSec) * 1000)
-      : eta >= policy.hedgeAfterMs
+      ? eta >= margin * (policy.startupMs + (remaining / who.speedBytesPerSec) * 1000)
+      : eta >= waitMs
     if (!worthIt) continue
-
-    // The holders' network may be what is slow, so a stream on another network gets the first
-    // go — unless none of those would take it either.
-    const holders = new Set(racing.map((attempt) => attempt.networkId))
-    const otherNetworkFree = state.streams.some(
-      (stream) =>
-        !holders.has(stream.interfaceId) &&
-        stream.status === 'pending' &&
-        state.avoid.get(index) !== stream.interfaceId
-    )
-    if (holders.has(who.networkId) && otherNetworkFree) continue
 
     if (eta > latest) {
       target = block

@@ -1,11 +1,13 @@
-// How many streams each network runs. Deliberately simple, after Gopeed and aria2: no timers and
-// no speed comparisons, so noise on a flaky network can't move it.
+// How many streams each network runs. After Gopeed/aria2 for the refusal and disk rules, and
+// after Personal Bond's LaneControl when a network reports its useful speed: growth past the warm
+// count is kept only if it actually raises throughput.
 //
 // - A network starts with START_STREAMS_PER_NETWORK (see reconcile in downloadManager.ts), or
 //   with the count the user picked, which it then keeps rather than grows.
-// - Once every one of its streams has received data, it doubles, up to the limit. Another
-//   connection costs little when the link is already full, and a server that caps each
-//   connection's speed is only outrun by more of them.
+// - Once every one of its streams has received data, it grows. Below WARM_STREAMS_PER_NETWORK it
+//   still doubles (cheap fill while the link is empty). Past that, when bytesPerSec is present, it
+//   adds one trial stream and keeps the increase only if speed rose by at least TRIAL_GAIN;
+//   otherwise it retires the trial and cools down. Without a speed reading it doubles as before.
 // - A server that refuses some of a network's streams (503, 429, 403, or leaves them unanswered
 //   for SILENT_AFTER_MS, see downloadManager.ts) while it is sending data down others is saying
 //   it wants fewer connections from this address: the refused streams close, and the network
@@ -33,7 +35,11 @@
 // - Downloads running at once share a network's limit: each may run its even share of it (see
 //   TransferHost.downloadsOn), so four downloads on one network run 32 streams between them, not
 //   128. A download that starts lowers the others' share, and their extra streams retire; one that
-//   ends raises it, and they grow back.
+//   ends raises it, and they grow back. That share is the process-wide per-NIC budget (same role
+//   as Personal Bond's LinkShare), applied as a ceiling rather than a separate semaphore.
+// - A network that has gone quiet while work remains (stalled) may hold one spare stream above
+//   its usual ceiling — Standby-style — so a stuck TCP session does not strand the queue. The
+//   spare is temporary and only while the network reports stalled.
 // - Otherwise each network is decided on its own, so one that drops out or comes back never
 //   disturbs the others.
 //
@@ -51,6 +57,15 @@ export const DISK_RECOVER_MS = 10_000
 /** No write landed for this long: the disk has stopped rather than slowed down. A working hard drive
  * lands a writer's worth (512 KiB) in tens of ms. */
 export const DISK_STALLED_MS = 500
+/** Below this, growth still doubles once every stream is answering (warm fill). Past it, a
+ * bytesPerSec reading turns growth into trial-and-keep. Matches START_STREAMS_PER_NETWORK. */
+export const WARM_STREAMS_PER_NETWORK = 8
+/** Keep a trial stream only if useful speed rose by at least this fraction (LaneControl). */
+export const TRIAL_GAIN = 0.05
+/** Ticks to wait after a reverted trial before probing again. */
+export const TRIAL_COOLDOWN_TICKS = 4
+/** One temporary stream above the ceiling while the network reports stalled. */
+export const STANDBY_EXTRA = 1
 
 export interface NetworkSnapshot {
   id: string
@@ -62,6 +77,10 @@ export interface NetworkSnapshot {
   refused: number
   /** Its streams that received data since the last snapshot. */
   served: number
+  /** Useful bytes/sec for this network as of now. Absent: growth doubles (legacy / tests). */
+  bytesPerSec?: number
+  /** No useful progress while work remains: may hold one standby stream above the ceiling. */
+  stalled?: boolean
 }
 
 /** What DiskWatch reads, and since when without a break. */
@@ -128,6 +147,18 @@ export class DiskWatch {
   }
 }
 
+interface LaneState {
+  /** Stream count when the open trial began; null when none. */
+  trialFrom: number | null
+  /** Speed at the moment the trial began. */
+  reference: number
+  /** Remaining ticks before another trial may start. */
+  cooldown: number
+  /** Best sustained useful speed seen at bestLimit. */
+  sustained: number
+  bestLimit: number
+}
+
 export class ConcurrencyController {
   /** Networks a server has refused on: the most streams each may run for now, and when that was
    * last changed. */
@@ -135,6 +166,7 @@ export class ConcurrencyController {
   /** The most streams any network may run while the disk can't keep up (null: no cap), and from
    * when what the disk does counts toward moving it: when it last moved, or last ran below it. */
   private disk = { cap: null as number | null, from: 0 }
+  private readonly lanes = new Map<string, LaneState>()
 
   constructor(
     /** The most streams a network may run. */
@@ -158,19 +190,53 @@ export class ConcurrencyController {
       if (refusedNow) {
         const limit = Math.max(1, Math.min(streams - network.refused, entry?.limit ?? Infinity))
         this.ceilings.set(id, { limit, since: now })
+        this.clearTrial(id)
       } else if (entry && network.refused === 0 && now - entry.since >= RECOVER_MS) {
         entry.limit++
         entry.since = now
         if (entry.limit >= this.maxPerNetwork) this.ceilings.delete(id)
       }
       const ceiling = this.limit(id)
-      if (streams > ceiling) {
-        actions.push({ kind: 'retire', networkId: id, count: streams - ceiling })
+      const standby = network.stalled && !diskHolds ? STANDBY_EXTRA : 0
+      const allowed = ceiling + standby
+      if (streams > allowed) {
+        actions.push({ kind: 'retire', networkId: id, count: streams - allowed })
+        this.clearTrial(id)
         continue
       }
       // Not while the server is turning requests away, or the disk isn't keeping up.
-      if (network.refused > 0 || diskHolds || streams === 0 || network.answered < streams) continue
-      const count = Math.min(this.grows ? streams : Infinity, ceiling - streams, spare)
+      if (network.refused > 0 || diskHolds || streams === 0 || network.answered < streams) {
+        continue
+      }
+
+      const lane = this.lane(id)
+      if (lane.cooldown > 0) lane.cooldown--
+
+      // Finish an open trial before any further growth.
+      if (lane.trialFrom !== null) {
+        const keep =
+          network.bytesPerSec !== undefined &&
+          network.bytesPerSec >= lane.reference * (1 + TRIAL_GAIN)
+        if (!keep && streams > lane.trialFrom) {
+          actions.push({ kind: 'retire', networkId: id, count: streams - lane.trialFrom })
+          lane.cooldown = TRIAL_COOLDOWN_TICKS
+        } else if (keep && network.bytesPerSec !== undefined) {
+          if (network.bytesPerSec > lane.sustained) {
+            lane.sustained = network.bytesPerSec
+            lane.bestLimit = streams
+          }
+          lane.cooldown = 1
+        }
+        lane.trialFrom = null
+        continue
+      }
+
+      if (streams >= allowed || spare < 1) continue
+
+      const adaptive = this.grows && network.bytesPerSec !== undefined
+      const count = adaptive
+        ? this.adaptiveAdd(lane, network, allowed, spare)
+        : Math.min(this.grows ? streams : Infinity, allowed - streams, spare)
       if (count < 1) continue
       spare -= count
       actions.push({ kind: 'add', networkId: id, count })
@@ -190,6 +256,13 @@ export class ConcurrencyController {
     )
   }
 
+  /** Seed a network's starting preference from PathMemory (or a prior run). */
+  prefer(networkId: string, streams: number, sustained = 0): void {
+    const lane = this.lane(networkId)
+    lane.bestLimit = Math.max(1, Math.min(this.maxPerNetwork, Math.floor(streams)))
+    lane.sustained = Math.max(0, sustained)
+  }
+
   /** Moves the disk's cap (see the rules above). */
   private judgeDisk({ now, disk, networks }: Snapshot): void {
     if (!disk) return
@@ -206,5 +279,59 @@ export class ConcurrencyController {
       this.disk.cap = cap * 2 >= this.maxPerNetwork ? null : cap * 2
     } else return
     this.disk.from = now
+  }
+
+  private lane(id: string): LaneState {
+    let lane = this.lanes.get(id)
+    if (!lane) {
+      this.lanes.set(
+        id,
+        (lane = {
+          trialFrom: null,
+          reference: 0,
+          cooldown: 0,
+          sustained: 0,
+          bestLimit: WARM_STREAMS_PER_NETWORK
+        })
+      )
+    }
+    return lane
+  }
+
+  private clearTrial(id: string): void {
+    const lane = this.lanes.get(id)
+    if (lane) lane.trialFrom = null
+  }
+
+  /** Warm fill doubles; past warm, one trial stream that must pay for itself. */
+  private adaptiveAdd(
+    lane: LaneState,
+    network: NetworkSnapshot,
+    allowed: number,
+    spare: number
+  ): number {
+    const { streams, bytesPerSec = 0 } = network
+    const room = Math.min(allowed - streams, spare)
+    if (room < 1) return 0
+
+    // Warm fill (and PathMemory's preferred floor) still doubles; past that, trials.
+    const warmTarget = Math.max(WARM_STREAMS_PER_NETWORK, lane.bestLimit)
+    if (streams < warmTarget) {
+      if (bytesPerSec > lane.sustained) {
+        lane.sustained = bytesPerSec
+        lane.bestLimit = Math.max(lane.bestLimit, streams)
+      }
+      return Math.min(streams, room, warmTarget - streams)
+    }
+
+    // Underperforming vs a known better limit: allow a fresh trial after cooldown.
+    const under =
+      lane.sustained > 0 && bytesPerSec > 0 && bytesPerSec < 0.7 * lane.sustained && streams > 1
+    if (lane.cooldown > 0 && !under) return 0
+    if (streams >= allowed) return 0
+
+    lane.trialFrom = streams
+    lane.reference = bytesPerSec
+    return 1
   }
 }
