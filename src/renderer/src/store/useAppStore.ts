@@ -31,6 +31,9 @@ interface AppStore {
   interfacesError: string | null
   /** User customizations (name/color) per network interface id — persisted in the main process. */
   networkPreferences: NetworkPreferences
+  /** The download proxy (Settings → Proxy), as the window keeps it: whether it has a password,
+   * not the password — see downloadProxyForWindow. */
+  downloadProxy?: ProxyConfig
   /** A proxy password typed is kept only until Plexo quits: there's no keychain to seal it with. */
   noKeychain: boolean
 
@@ -138,7 +141,7 @@ function persist(patch: AppSettings): void {
 
 /** A proxy as the window keeps it once saved: whether it has a password, not the password. None
  * sent keeps the one it had, if main kept it: for the same proxy and username only. */
-function withoutPassword({ password, ...proxy }: ProxyConfig, had: boolean): ProxyConfig {
+export function withoutPassword({ password, ...proxy }: ProxyConfig, had: boolean): ProxyConfig {
   return { ...proxy, hasPassword: password === undefined ? had : password !== '' }
 }
 
@@ -151,6 +154,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   interfacesStatus: 'idle',
   interfacesError: null,
   networkPreferences: initial.networkPreferences,
+  downloadProxy: initial.downloadProxy,
   noKeychain: initial.noKeychain === true,
   themeSource: initial.themeSource,
 

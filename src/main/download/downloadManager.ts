@@ -1,6 +1,7 @@
 import { reportFailure } from '../reporting'
 import { trashDownload } from './trashDownload'
 import { describeError } from '../../shared/errors'
+import { sanitizeProxyConfig } from '../../shared/proxy'
 import { randomUUID } from 'node:crypto'
 import { lstat, readFile, readdir, rename, rm, stat, statfs, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, sep } from 'node:path'
@@ -27,6 +28,7 @@ import {
   type NetworkInterfaceInfo,
   type NetworkPreferences,
   type NetworkStatus,
+  type ProxyConfig,
   type HttpProbeResult,
   type NzbDownloadState,
   type NzbSegmentState,
@@ -172,6 +174,8 @@ interface PersistedDownloadBase {
   requestPayload: StartDownloadRequest
   /** Kept apart from requestPayload, sealed (see sealBrowser). */
   browser?: string
+  /** The request's own proxy, sealed the same way (see sealProxy). */
+  sealedProxy?: string
   customTrackers?: string[]
 }
 
@@ -214,18 +218,49 @@ function unsealBrowser(sealed: string): BrowserContext | undefined {
   }
 }
 
-/** A finished download drops its cookies: nothing will ask the server for it again. */
+/** A download's own proxy, its password with it: never written in the clear, sealed apart from
+ * the request as the browser's cookies are. Without a keychain it isn't saved at all, and a
+ * download resumed after a restart falls back to the download proxy or the network's own. */
+function sealProxy(proxy: ProxyConfig): string | undefined {
+  if (!safeStorage.isEncryptionAvailable()) return undefined
+  if (process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text') {
+    return undefined
+  }
+  // The keychain can refuse; the download is still saved, it just won't keep its proxy.
+  try {
+    return safeStorage.encryptString(JSON.stringify(proxy)).toString('base64')
+  } catch {
+    return undefined
+  }
+}
+
+function unsealProxy(sealed: string): ProxyConfig | undefined {
+  try {
+    return sanitizeProxyConfig(JSON.parse(safeStorage.decryptString(Buffer.from(sealed, 'base64'))))
+  } catch {
+    return undefined
+  }
+}
+
+/** A finished download drops its cookies, and its own proxy with them: nothing will ask the
+ * server for it again. */
 function savedRequest(
   runtime: DownloadRuntime
-): Pick<PersistedDownloadBase, 'requestPayload' | 'browser'> {
-  if (runtime.kind !== 'http' || !runtime.requestPayload.browser) {
-    return { requestPayload: runtime.requestPayload }
+): Pick<PersistedDownloadBase, 'requestPayload' | 'browser' | 'sealedProxy'> {
+  const finished = runtime.state.status === 'completed'
+  if (runtime.kind === 'http' && (runtime.requestPayload.browser || runtime.requestPayload.proxy)) {
+    const { browser, proxy, ...requestPayload } = runtime.requestPayload
+    return {
+      requestPayload,
+      ...(browser && { browser: finished ? undefined : sealBrowser(browser) }),
+      ...(proxy && { sealedProxy: finished ? undefined : sealProxy(proxy) })
+    }
   }
-  const { browser, ...requestPayload } = runtime.requestPayload
-  return {
-    requestPayload,
-    browser: runtime.state.status === 'completed' ? undefined : sealBrowser(browser)
+  if (runtime.kind === 'nzb' && runtime.requestPayload.proxy) {
+    const { proxy, ...requestPayload } = runtime.requestPayload
+    return { requestPayload, sealedProxy: finished ? undefined : sealProxy(proxy) }
   }
+  return { requestPayload: runtime.requestPayload }
 }
 
 // Bounds every case where a forced link replacement needs to overwrite the frontier against
@@ -453,6 +488,9 @@ export class DownloadManager {
   /** Each network's addresses as last seen, by id: what tells a network that has changed. */
   private seenAddresses = new Map<string, string[]>()
   private networkPreferences: NetworkPreferences = {}
+  /** The download proxy (Settings): every HTTP and Usenet download goes through it while it's
+   * on, in place of the networks' own (see activeProxy). */
+  private downloadProxy?: ProxyConfig
   /** The powerSaveBlocker keeping the computer awake while a download runs (see keepAwake). */
   private awakeBlocker: number | null = null
   /** How many downloads may run at once; the rest wait, queued (see pump). */
@@ -497,7 +535,9 @@ export class DownloadManager {
 
   private async configureSettings(settings: AppSettings): Promise<void> {
     const previousPreferences = this.networkPreferences
+    const previousDownloadProxy = this.downloadProxy
     this.networkPreferences = settings.networkPreferences ?? {}
+    this.downloadProxy = settings.downloadProxy
     this.downloadSchedule = settings.downloadSchedule
     this.scheduleLoaded = true
     const enrollmentChanged: DownloadRuntime[] = []
@@ -519,7 +559,9 @@ export class DownloadManager {
     await Promise.all(enrollmentChanged.map((runtime) => this.persistNow(runtime)))
     this.armScheduleTimer()
 
-    // If proxy settings changed, wake and reconnect the affected streams
+    // If proxy settings changed, wake and reconnect the affected streams. The download proxy
+    // (Settings) stands in for every network's while it's on, so a change to it wakes them all —
+    // except downloads that carry their own proxy, which never change with the settings.
     const changedProxies = new Set<string>()
     for (const [id, pref] of Object.entries(this.networkPreferences)) {
       const prev = previousPreferences[id]?.proxy
@@ -533,16 +575,38 @@ export class DownloadManager {
         changedProxies.add(id)
       }
     }
-    if (changedProxies.size > 0) {
+    const downloadProxyChanged =
+      JSON.stringify(previousDownloadProxy) !== JSON.stringify(this.downloadProxy)
+    if (changedProxies.size > 0 || downloadProxyChanged) {
       for (const runtime of this.runtimes.values()) {
-        if (runtime.state.status === 'downloading') {
-          runtime.transfer.wake(
-            (id) => changedProxies.has(id),
-            (id) => changedProxies.has(id)
-          )
-        }
+        if (runtime.state.status !== 'downloading') continue
+        // A network's own proxy is stood in for while the download's own or the download proxy
+        // is on, so its change only matters to a download that uses it.
+        const withoutOwn = this.ownProxy(runtime)?.enabled !== true
+        const globalChangedForIt = downloadProxyChanged && withoutOwn
+        const networkChangedForIt = withoutOwn && !this.downloadProxy?.enabled
+        runtime.transfer.wake(
+          (id) => globalChangedForIt || (networkChangedForIt && changedProxies.has(id)),
+          (id) => globalChangedForIt || (networkChangedForIt && changedProxies.has(id))
+        )
       }
     }
+  }
+
+  /** The proxy a download uses on a network: its own when it was given one (New download), the
+   * download proxy (Settings) while that's on, the network's own otherwise. */
+  private activeProxy(own: ProxyConfig | undefined, networkId: string): ProxyConfig | undefined {
+    if (own?.enabled) return own
+    if (this.downloadProxy?.enabled) return this.downloadProxy
+    return this.networkPreferences[networkId]?.proxy
+  }
+
+  /** The proxy a runtime's request carries, or nothing: torrent and telegram requests don't
+   * take one. */
+  private ownProxy(runtime: DownloadRuntime): ProxyConfig | undefined {
+    return runtime.kind === 'http' || runtime.kind === 'nzb'
+      ? runtime.requestPayload.proxy
+      : undefined
   }
 
   /** A network ran out of data, or a limit changed: each download's networks are looked at
@@ -721,7 +785,8 @@ export class DownloadManager {
         this.failDownload(runtime, message, discard, cause),
       failNetwork: (network, cause) => this.failNetwork(runtime, network, cause),
       scheduleUpdate: () => this.scheduleUpdate(runtime),
-      getProxyForInterface: (networkId) => this.networkPreferences[networkId]?.proxy,
+      getProxyForInterface: (networkId) =>
+        this.activeProxy(runtime.requestPayload.proxy, networkId),
       refreshLink: () => this.refreshLink(runtime)
     }
     const runtime: HttpDownloadRuntime = Object.assign(target, this.runtimeFields(), {
@@ -790,7 +855,7 @@ export class DownloadManager {
         this.failDownload(runtime, message, discard, cause),
       failNetwork: (network, cause) => this.failNetwork(runtime, network, cause),
       scheduleUpdate: () => this.scheduleUpdate(runtime),
-      getProxyForInterface: (networkId) => this.networkPreferences[networkId]?.proxy
+      getProxyForInterface: (networkId) => this.activeProxy(undefined, networkId)
     }
     const runtime: TelegramDownloadRuntime = Object.assign(target, this.runtimeFields(), {
       kind: 'telegram' as const,
@@ -826,7 +891,7 @@ export class DownloadManager {
         this.failDownload(runtime, message, discard, cause),
       failNetwork: (network, cause) => this.failNetwork(runtime, network, cause),
       scheduleUpdate: () => this.scheduleUpdate(runtime),
-      getProxyForInterface: (networkId) => this.networkPreferences[networkId]?.proxy
+      getProxyForInterface: (networkId) => this.activeProxy(runtime.requestPayload.proxy, networkId)
     }
     const runtime: NzbDownloadRuntime = Object.assign(target, this.runtimeFields(), {
       kind: 'nzb' as const,
@@ -981,10 +1046,21 @@ export class DownloadManager {
     id: string,
     persisted: PersistedDownload
   ): Promise<DownloadRuntime | null> {
-    const requestPayload: StartDownloadRequest =
-      persisted.requestPayload.kind === 'http' && typeof persisted.browser === 'string'
-        ? { ...persisted.requestPayload, browser: unsealBrowser(persisted.browser) }
-        : persisted.requestPayload
+    let requestPayload: StartDownloadRequest = persisted.requestPayload
+    if (requestPayload.kind === 'http' && typeof persisted.browser === 'string') {
+      requestPayload = { ...requestPayload, browser: unsealBrowser(persisted.browser) }
+    }
+    if (requestPayload.kind === 'http' || requestPayload.kind === 'nzb') {
+      // Sealed in its own field, never in the clear in the request; one found there anyway (a
+      // manifest written by hand) is taken sanitized, as a start request from the window is.
+      requestPayload = {
+        ...requestPayload,
+        proxy:
+          typeof persisted.sealedProxy === 'string'
+            ? unsealProxy(persisted.sealedProxy)
+            : sanitizeProxyConfig(requestPayload.proxy)
+      }
+    }
     const saved: SavedBlocks = { progress: persisted.progress, complete: persisted.complete }
     let state: DownloadState
     let runtime: DownloadRuntime
@@ -1201,6 +1277,10 @@ export class DownloadManager {
       const browser = browserContextFrom(requestPayload.browser)
       if (!browser) throw new Error('The browser’s details for this download couldn’t be read.')
       requestPayload = { ...requestPayload, browser }
+    }
+    // The proxy comes from the window: taken as it would be saved, or dropped when it isn't one.
+    if (requestPayload.kind === 'http' || requestPayload.kind === 'nzb') {
+      requestPayload = { ...requestPayload, proxy: sanitizeProxyConfig(requestPayload.proxy) }
     }
 
     const available = await this.networks.refresh()
@@ -1657,7 +1737,7 @@ export class DownloadManager {
     const connection = new StreamConnection(() => network, {
       timeoutMs: testKnobs.stallTimeoutMs,
       connectTimeoutMs: testKnobs.connectTimeoutMs,
-      proxy: () => this.networkPreferences[network.id]?.proxy
+      proxy: () => this.activeProxy(runtime.requestPayload.proxy, network.id)
     })
     try {
       return await compareSamples(runtime, url, browser, connection)

@@ -1,4 +1,4 @@
-import type { HttpProbeResult, ProbeResult, UsenetServer } from '@shared/types'
+import type { HttpProbeResult, ProbeResult, ProxyConfig, UsenetServer } from '@shared/types'
 import { categoryDirectory, downloadCategory } from '@shared/downloadCategories'
 import { cn } from 'cn'
 import {
@@ -20,6 +20,7 @@ import { useNetworkVisuals } from '../hooks/useNetworkVisuals'
 import { useDownloadSchedule } from '../hooks/useDownloadSchedule'
 import { extractImportLinks } from '../utils/importLinks'
 import { useAppStore } from '../store/useAppStore'
+import { draftFromProxy, proxyFromDraft, type ProxyDraft } from '../utils/proxyForm'
 import {
   acceptedLink,
   describeError,
@@ -29,12 +30,14 @@ import {
   toDisplayPath
 } from '../utils/format'
 import { Button } from './ui/button'
+import { Checkbox } from './ui/checkbox'
 import { Dialog, DialogContent, DialogTitle } from './ui/dialog'
 import { ToggleGroup, ToggleGroupItem } from './ui/toggle-group'
 import { TorrentFileList } from './TorrentFiles'
 import { UsenetServerDialog } from './UsenetServerDialog'
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip'
 import { NetworkEditPopover } from './NetworkEditPopover'
+import { ProxyFields } from './ProxyFields'
 
 type ProbeState =
   | { status: 'idle' }
@@ -219,6 +222,49 @@ function NetworkChips({
   )
 }
 
+/** A proxy for this download only, in place of the download proxy and each network's own. */
+function DownloadProxyRow({
+  proxy,
+  onChange
+}: {
+  proxy: ProxyConfig | undefined
+  onChange: (proxy: ProxyConfig | undefined) => void
+}): React.JSX.Element {
+  const [draft, setDraft] = useState<ProxyDraft>(() => ({
+    ...draftFromProxy(proxy),
+    password: proxy?.password ?? ''
+  }))
+
+  function edit(patch: Partial<ProxyDraft>): void {
+    const next = { ...draft, ...patch }
+    setDraft(next)
+    onChange(next.enabled ? proxyFromDraft(next) : undefined)
+  }
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex items-center gap-3">
+        <div className={labelClass}>Proxy</div>
+        <label className="flex cursor-pointer items-center gap-2 text-[12.5px] select-none">
+          <Checkbox
+            checked={draft.enabled}
+            onCheckedChange={(checked) => edit({ enabled: Boolean(checked) })}
+          />
+          Enable proxy
+        </label>
+      </div>
+      {draft.enabled && (
+        <div className="flex flex-col gap-2 pl-[76px]">
+          <p className="text-[10.5px] leading-snug text-muted-foreground">
+            For this download only, in place of the download proxy (Settings) and the networks’ own.
+          </p>
+          <ProxyFields id="own" draft={draft} set={edit} saved={undefined} />
+        </div>
+      )}
+    </div>
+  )
+}
+
 /** New download: a link, then only what differs from one download to the next — its name (or a
  * torrent's files), where it goes, over which networks, and how many streams each runs. Everything set once for every
  * download lives in Speed & data limits and the networks menu. */
@@ -230,9 +276,15 @@ export function NewDownloadDialog(): React.JSX.Element {
   const setChoose = useAppStore((store) => store.setChooseDownloadMode)
   const batchLinks = useAppStore((store) => store.batchLinks)
   const [batch, setBatch] = useState(false)
+  const [batchProxy, setBatchProxy] = useState<ProxyConfig | undefined>(undefined)
+  const closeDialog = (): void => {
+    setBatchProxy(undefined)
+    setBatch(false)
+    close()
+  }
 
   return (
-    <Dialog open={open} disablePointerDismissal onOpenChange={(next) => !next && close()}>
+    <Dialog open={open} disablePointerDismissal onOpenChange={(next) => !next && closeDialog()}>
       <DialogContent
         showCloseButton={false}
         className="flex max-h-[calc(100%-2rem)] flex-col gap-0 p-0 sm:max-w-[560px]"
@@ -243,7 +295,12 @@ export function NewDownloadDialog(): React.JSX.Element {
           (choose ? (
             batch ? (
               <BatchImport
-                onCancel={() => setBatch(false)}
+                proxy={batchProxy}
+                onProxyChange={setBatchProxy}
+                onCancel={() => {
+                  setBatchProxy(undefined)
+                  setBatch(false)
+                }}
                 onAdd={(urls) => {
                   useAppStore.getState().startBatch(urls)
                   setBatch(false)
@@ -256,18 +313,25 @@ export function NewDownloadDialog(): React.JSX.Element {
                 <Button type="button" onClick={() => setChoose(false)}>
                   Single download
                 </Button>
-                <Button type="button" variant="secondary" onClick={() => setBatch(true)}>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={() => {
+                    setBatchProxy(undefined)
+                    setBatch(true)
+                  }}
+                >
                   Batch import
                 </Button>
-                <Button type="button" variant="secondary" onClick={close}>
+                <Button type="button" variant="secondary" onClick={closeDialog}>
                   Cancel
                 </Button>
               </div>
             )
           ) : batchLinks.length > 0 ? (
-            <BatchDownloadForm key={formKey} onDone={close} />
+            <BatchDownloadForm key={formKey} onDone={closeDialog} initialProxy={batchProxy} />
           ) : (
-            <NewDownloadForm key={formKey} onDone={close} />
+            <NewDownloadForm key={formKey} onDone={closeDialog} />
           ))}
       </DialogContent>
     </Dialog>
@@ -276,10 +340,14 @@ export function NewDownloadDialog(): React.JSX.Element {
 
 function BatchImport({
   onCancel,
-  onAdd
+  onAdd,
+  proxy,
+  onProxyChange
 }: {
   onCancel: () => void
   onAdd: (urls: string[]) => void
+  proxy: ProxyConfig | undefined
+  onProxyChange: (proxy: ProxyConfig | undefined) => void
 }): React.JSX.Element {
   const [text, setText] = useState('')
   const [error, setError] = useState('')
@@ -299,7 +367,7 @@ function BatchImport({
   }
   return (
     <div
-      className="flex min-h-0 flex-col gap-3 p-5"
+      className="flex min-h-0 flex-col gap-3 overflow-y-auto p-5"
       onDragOver={(event) => event.preventDefault()}
       onDrop={(event) => {
         event.preventDefault()
@@ -363,6 +431,7 @@ function BatchImport({
           {error}
         </p>
       )}
+      <DownloadProxyRow proxy={proxy} onChange={onProxyChange} />
       <div className="flex justify-end gap-2">
         <Button type="button" variant="secondary" onClick={onCancel}>
           Cancel
@@ -386,7 +455,13 @@ type BatchItem =
  * networks, and one start that submits them all. Each file is still its own download — its own
  * name, its own category folder, its own slot in the queue — so how many run at once stays the
  * downloads-at-once setting's call, exactly as for downloads started one by one. */
-function BatchDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element {
+function BatchDownloadForm({
+  onDone,
+  initialProxy
+}: {
+  onDone: () => void
+  initialProxy?: ProxyConfig
+}): React.JSX.Element {
   const { schedule, window: scheduleWindow } = useDownloadSchedule()
   const scheduledWait = schedule?.enabled && !scheduleWindow.allowed
   // Fixed for this form's life: it is keyed by formKey, which is bumped as the batch begins.
@@ -418,6 +493,8 @@ function BatchDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Elemen
   )
   // For this batch only: the next one starts on Auto again.
   const [streamsChoice, setStreamsChoice] = useState<StreamsChoice>('auto')
+  // For each download of this batch only, in place of the download proxy and the networks' own.
+  const [ownProxy, setOwnProxy] = useState<ProxyConfig | undefined>(initialProxy)
 
   // Every link checked in parallel: a batch is a handful of links, and each check is one request.
   useEffect(() => {
@@ -555,7 +632,8 @@ function BatchDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Elemen
           interfaceIds: multiChunk ? selectedInterfaceIds : selectedInterfaceIds.slice(0, 1),
           etag: result.etag,
           lastModified: result.lastModified,
-          streamsPerNetwork: streamsChoice === 'auto' ? undefined : streamsChoice
+          streamsPerNetwork: streamsChoice === 'auto' ? undefined : streamsChoice,
+          ...(ownProxy && { proxy: ownProxy })
         })
         started++
         setItem(item.url, { status: 'added', url: item.url, name: result.suggestedFileName })
@@ -683,6 +761,8 @@ function BatchDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Elemen
 
         <NetworkChips selectedIds={selectedInterfaceIds} onToggle={handleToggleInterface} />
 
+        <DownloadProxyRow proxy={ownProxy} onChange={setOwnProxy} />
+
         <div className="flex items-center gap-3">
           <div className={labelClass} id="batch-streams">
             Streams
@@ -803,6 +883,9 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
   const [skippedFiles, setSkippedFiles] = useState<number[]>([])
   // For this download only: the next one starts on Auto again.
   const [streamsChoice, setStreamsChoice] = useState<StreamsChoice>('auto')
+  // For this download only, in place of the download proxy and the networks' own. Torrents take
+  // none: their transfers have no proxy to go through.
+  const [ownProxy, setOwnProxy] = useState<ProxyConfig | undefined>(undefined)
   // The news server, for an NZB: undefined until it has been asked for, null when there's none.
   const [server, setServer] = useState<UsenetServer | null | undefined>(undefined)
   const [serverOpen, setServerOpen] = useState(false)
@@ -1045,12 +1128,18 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
               selectedFiles: skippedFiles.length > 0 ? chosenFiles : undefined
             }
           : probe.result.kind === 'nzb'
-            ? { ...common, kind: 'nzb', nzbHash: probe.result.nzb.hash }
+            ? {
+                ...common,
+                kind: 'nzb',
+                nzbHash: probe.result.nzb.hash,
+                ...(ownProxy && { proxy: ownProxy })
+              }
             : {
                 ...common,
                 kind: 'http',
                 requestedUrl: probe.result.requestedUrl,
-                streamsPerNetwork: streamsChoice === 'auto' ? undefined : streamsChoice
+                streamsPerNetwork: streamsChoice === 'auto' ? undefined : streamsChoice,
+                ...(ownProxy && { proxy: ownProxy })
               },
         linkId
       )
@@ -1327,6 +1416,10 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
         )}
 
         <NetworkChips selectedIds={selectedInterfaceIds} onToggle={handleToggleInterface} />
+
+        {/* A torrent's speed comes from its peers and its handshake has no proxy, so only direct
+            downloads and NZBs can take one. */}
+        {!torrent && <DownloadProxyRow proxy={ownProxy} onChange={setOwnProxy} />}
 
         {/* A torrent's speed comes from its peers, an NZB's connections are the server's, and an
             unsplittable file has one stream. */}
