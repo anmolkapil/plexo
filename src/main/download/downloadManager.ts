@@ -1,8 +1,9 @@
 import { reportFailure } from '../reporting'
+import { renameWithRetry, writeDurably } from '../jsonFile'
 import { trashDownload } from './trashDownload'
 import { describeError } from '../../shared/errors'
 import { randomUUID } from 'node:crypto'
-import { lstat, readFile, readdir, rename, rm, stat, statfs, writeFile } from 'node:fs/promises'
+import { lstat, readFile, readdir, rm, stat, statfs, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, sep } from 'node:path'
 import type { BrowserWindow } from 'electron'
 import { app, Notification, powerSaveBlocker, safeStorage, shell } from 'electron'
@@ -847,10 +848,28 @@ export class DownloadManager {
     const restored: DownloadRuntime[] = []
     await Promise.all(
       entries.map(async (id) => {
-        await rm(`${this.manifestPath(id)}.tmp`, { force: true }).catch(() => {})
+        const temporaryPath = `${this.manifestPath(id)}.tmp`
         let persisted: unknown
         try {
-          persisted = JSON.parse(await readFile(this.manifestPath(id), 'utf-8'))
+          try {
+            persisted = JSON.parse(await readFile(this.manifestPath(id), 'utf-8'))
+          } catch (error) {
+            if (!(error instanceof SyntaxError || isNotFound(error))) throw error
+            // A crash can leave the manifest missing or garbled while the checkpoint that was
+            // about to replace it is whole: a flushed one is as good as the manifest itself.
+            const checkpoint: unknown = await readFile(temporaryPath, 'utf-8').then(
+              (text) => JSON.parse(text),
+              (unread: unknown) => {
+                // None left, which is the usual case: the manifest's own error is the one to act on.
+                if (isNotFound(unread)) return undefined
+                throw unread
+              }
+            )
+            if (!isCurrentManifest(checkpoint, id)) throw error
+            await renameWithRetry(temporaryPath, this.manifestPath(id))
+            persisted = checkpoint
+          }
+          await rm(temporaryPath, { force: true }).catch(() => {})
         } catch (error) {
           if (!isNotFound(error)) reportFailure('restore', error)
           // No manifest, or a garbled one: nothing can bring it back. Any other read error (a
@@ -2787,8 +2806,9 @@ export class DownloadManager {
           await runtime.file.sync()
         }
         await ensureDirectory(dir)
-        await writeFile(temporaryPath, JSON.stringify(persisted), 'utf-8')
-        await rename(temporaryPath, path)
+        // Flushed before it takes the manifest's place: see writeDurably.
+        await writeDurably(temporaryPath, JSON.stringify(persisted))
+        await renameWithRetry(temporaryPath, path)
       })
     runtime.persistenceChain = operation.then(
       () => {
