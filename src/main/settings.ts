@@ -7,14 +7,13 @@ import {
   type NetworkPreference,
   type NetworkPreferences,
   type ProxyConfig,
-  type ProxyType,
   type ThemeSource
 } from '../shared/types'
 import { readJson, updateJson } from './jsonFile'
 import { DEFAULT_DOWNLOAD_SCHEDULE, validSchedule } from '../shared/downloadSchedule'
 import { isLocaleCode } from '../shared/i18n'
 import { carryOverDevicePreferences } from '../shared/networkPreferences'
-import { sameProxyEndpoint } from '../shared/proxy'
+import { sameProxyEndpoint, sanitizeProxyConfig as sanitizeProxy } from '../shared/proxy'
 import { resolveMainLanguage } from './i18n'
 
 function settingsPath(): string {
@@ -25,8 +24,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-const VALID_PROXY_TYPES: readonly ProxyType[] = ['http', 'https', 'socks4', 'socks5']
-
 /** A proxy as app-settings.json keeps it: its password sealed with the computer's keychain, as
  * the news server's is (see nzb/usenetServer.ts). A file saved before passwords were sealed has
  * `password` in the clear instead; sealProxyPasswords seals it at the next launch, and any save
@@ -36,6 +33,32 @@ type SavedProxy = ProxyConfig & { sealedPassword?: string }
 /** Proxy passwords by network id, when this computer has no keychain to seal them with: kept
  * until Plexo quits rather than written in the clear. */
 const inMemory = new Map<string, string>()
+
+/** The download proxy's password, kept the same way (see inMemory). */
+let downloadProxyMemory: string | undefined
+
+/** Where a password lives while it can't be sealed: per network, or the download proxy's own. */
+interface PasswordSlot {
+  get(): string | undefined
+  set(password: string | undefined): void
+}
+
+function networkSlot(id: string, passwords = inMemory): PasswordSlot {
+  return {
+    get: () => passwords.get(id),
+    set: (password) => {
+      if (password === undefined) passwords.delete(id)
+      else passwords.set(id, password)
+    }
+  }
+}
+
+const downloadProxySlot: PasswordSlot = {
+  get: () => downloadProxyMemory,
+  set: (password) => {
+    downloadProxyMemory = password
+  }
+}
 
 /** As for the news server's password: never written in the clear, and on Linux without a
  * keyring (where safeStorage falls back to a fixed key), not written at all. */
@@ -65,39 +88,16 @@ function unseal(sealed: string): string | undefined {
   }
 }
 
+/** A proxy as the file keeps it, validated as the shared one is, with the sealed password kept
+ * beside it. */
 function sanitizeProxyConfig(value: unknown): SavedProxy | undefined {
   if (!isRecord(value)) return undefined
-  const enabled = typeof value.enabled === 'boolean' ? value.enabled : false
-  const type =
-    typeof value.type === 'string' && (VALID_PROXY_TYPES as readonly string[]).includes(value.type)
-      ? (value.type as ProxyType)
-      : 'http'
-  const host = typeof value.host === 'string' ? value.host.trim() : ''
-  const port =
-    typeof value.port === 'number' &&
-    Number.isInteger(value.port) &&
-    value.port >= 1 &&
-    value.port <= 65535
-      ? value.port
-      : 8080
-  const username =
-    typeof value.username === 'string' && value.username.length > 0 ? value.username : undefined
-  const password =
-    typeof value.password === 'string' && value.password.length > 0 ? value.password : undefined
+  const proxy = sanitizeProxy(value)
   const sealedPassword =
     typeof value.sealedPassword === 'string' && value.sealedPassword.length > 0
       ? value.sealedPassword
       : undefined
-
-  return {
-    enabled,
-    type,
-    host,
-    port,
-    ...(username ? { username } : {}),
-    ...(password ? { password } : {}),
-    ...(sealedPassword ? { sealedPassword } : {})
-  }
+  return proxy ? { ...proxy, ...(sealedPassword && { sealedPassword }) } : undefined
 }
 
 /** Each network's preferences with `change` applied to its proxy, the others as they are. */
@@ -114,8 +114,11 @@ function mapProxies(
 }
 
 /** As the main process uses it: its password unsealed, for the proxy connection. */
-function unsealed({ sealedPassword, password, ...proxy }: SavedProxy, id: string): ProxyConfig {
-  const known = inMemory.get(id) ?? (sealedPassword ? unseal(sealedPassword) : password)
+function unsealed(
+  { sealedPassword, password, ...proxy }: SavedProxy,
+  slot: PasswordSlot
+): ProxyConfig {
+  const known = slot.get() ?? (sealedPassword ? unseal(sealedPassword) : password)
   return {
     ...proxy,
     ...(known ? { password: known } : {}),
@@ -129,6 +132,11 @@ export function networkPreferencesForWindow(preferences: NetworkPreferences): Ne
   return mapProxies(preferences, (proxy) => ({ ...proxy, password: undefined }))
 }
 
+/** The download proxy as the window may see it (see networkPreferencesForWindow). */
+export function downloadProxyForWindow(proxy: ProxyConfig | undefined): ProxyConfig | undefined {
+  return proxy ? { ...proxy, password: undefined } : undefined
+}
+
 /** A password from before they were sealed, sealed now. Left as it was when this computer has no
  * keychain: written in the clear by an older version, it would otherwise be lost. */
 function sealedFromClear({ password, ...proxy }: SavedProxy): SavedProxy {
@@ -138,16 +146,53 @@ function sealedFromClear({ password, ...proxy }: SavedProxy): SavedProxy {
 
 /** The settings as the file keeps them: no proxy password in the clear that can be sealed. */
 function passwordsSealed(settings: AppSettings): AppSettings {
-  return settings.networkPreferences
-    ? { ...settings, networkPreferences: mapProxies(settings.networkPreferences, sealedFromClear) }
-    : settings
+  const downloadProxy = settings.downloadProxy
+    ? sealedFromClear(settings.downloadProxy as SavedProxy)
+    : undefined
+  return {
+    ...settings,
+    ...(settings.networkPreferences
+      ? { networkPreferences: mapProxies(settings.networkPreferences, sealedFromClear) }
+      : {}),
+    ...(downloadProxy && { downloadProxy })
+  }
 }
 
-/** The networks as the window sends them, each proxy's password as the file will keep it: a new
- * one sealed (or, with no keychain, kept for this session), '' clearing it, and none keeping the
- * one already saved — the window never has it to send back — as long as it's still for the same
+/** One proxy as the window sent it, its password as the file will keep it: a new one sealed (or,
+ * with no keychain, kept for this session in `slot`), '' clearing it, and none keeping the one
+ * already saved — the window never has it to send back — as long as it's still for the same
  * proxy and username. Sent with another type, host, port or username, it's dropped: a password
  * never goes to a proxy it wasn't typed for. */
+function settledProxy(
+  sent: Record<string, unknown>,
+  saved: SavedProxy | undefined,
+  slot: PasswordSlot
+): Record<string, unknown> {
+  const { password } = sent
+  // Only a password: nothing sealed comes from the window.
+  const fields = { ...sent, password: undefined, sealedPassword: undefined }
+  const next = sanitizeProxyConfig(fields)
+  if (password === undefined && saved && next && sameProxyEndpoint(saved, next)) {
+    return {
+      ...fields,
+      ...(saved.sealedPassword && { sealedPassword: saved.sealedPassword }),
+      ...(saved.password && { password: saved.password })
+    }
+  }
+  if (typeof password === 'string' && password !== '') {
+    const sealedPassword = seal(password)
+    if (sealedPassword) {
+      slot.set(undefined)
+      return { ...fields, sealedPassword }
+    }
+    slot.set(password)
+  } else {
+    slot.set(undefined)
+  }
+  return fields
+}
+
+/** The networks as the window sends them, each proxy's password settled (see settledProxy). */
 function withSavedPasswords(
   sent: unknown,
   saved: NetworkPreferences,
@@ -163,32 +208,24 @@ function withSavedPasswords(
       result[id] = value
       continue
     }
-    const { password } = value.proxy
-    // Only a password: nothing sealed comes from the window.
-    const fields = { ...value.proxy, password: undefined, sealedPassword: undefined }
-    let proxy: Record<string, unknown> = fields
     const kept = saved[id]?.proxy as SavedProxy | undefined
-    const next = sanitizeProxyConfig(fields)
-    if (password === undefined && kept && next && sameProxyEndpoint(kept, next)) {
-      proxy = {
-        ...fields,
-        ...(kept.sealedPassword && { sealedPassword: kept.sealedPassword }),
-        ...(kept.password && { password: kept.password })
-      }
-    } else if (typeof password === 'string' && password !== '') {
-      const sealedPassword = seal(password)
-      if (sealedPassword) {
-        passwords.delete(id)
-        proxy = { ...fields, sealedPassword }
-      } else {
-        passwords.set(id, password)
-      }
-    } else {
-      passwords.delete(id)
-    }
-    result[id] = { ...value, proxy }
+    result[id] = { ...value, proxy: settledProxy(value.proxy, kept, networkSlot(id, passwords)) }
   }
   return result
+}
+
+/** The download proxy as the window sent it, its password settled (see settledProxy). Absent,
+ * it's cleared, its password with it. */
+function withSavedDownloadProxy(
+  sent: unknown,
+  saved: ProxyConfig | undefined,
+  slot: PasswordSlot
+): ProxyConfig | undefined {
+  if (!isRecord(sent)) {
+    slot.set(undefined)
+    return undefined
+  }
+  return settledProxy(sent, saved as SavedProxy | undefined, slot) as unknown as ProxyConfig
 }
 
 /** A rate or an amount of bytes: a positive whole number, or nothing. */
@@ -265,6 +302,8 @@ function sanitizeSettings(parsed: unknown): AppSettings {
   if (parsed.networkPreferences !== undefined) {
     settings.networkPreferences = sanitizeNetworkPreferences(parsed.networkPreferences)
   }
+  const downloadProxy = sanitizeProxyConfig(parsed.downloadProxy)
+  if (downloadProxy) settings.downloadProxy = downloadProxy
   const speedLimit = byteCount(parsed.speedLimit)
   if (speedLimit !== undefined) settings.speedLimit = speedLimit
   const slowModeSpeed = byteCount(parsed.slowModeSpeed)
@@ -288,9 +327,17 @@ export async function loadSettings(): Promise<AppSettings> {
   // Reading can fall back to defaults; only a save must not act on a failed read.
   try {
     const settings = sanitizeSettings(await readJson(settingsPath()))
-    return settings.networkPreferences
-      ? { ...settings, networkPreferences: mapProxies(settings.networkPreferences, unsealed) }
-      : settings
+    return {
+      ...settings,
+      ...(settings.networkPreferences && {
+        networkPreferences: mapProxies(settings.networkPreferences, (proxy, id) =>
+          unsealed(proxy, networkSlot(id))
+        )
+      }),
+      ...(settings.downloadProxy && {
+        downloadProxy: unsealed(settings.downloadProxy as SavedProxy, downloadProxySlot)
+      })
+    }
   } catch {
     return {}
   }
@@ -300,10 +347,11 @@ export async function loadSettings(): Promise<AppSettings> {
  * there are none, or no keychain to seal them with. */
 export async function sealProxyPasswords(): Promise<void> {
   if (!canSealPasswords()) return
-  const { networkPreferences } = sanitizeSettings(await readJson(settingsPath()))
-  const inClear = Object.values(networkPreferences ?? {}).some((preference) =>
-    Boolean(preference.proxy?.password)
-  )
+  const { networkPreferences, downloadProxy } = sanitizeSettings(await readJson(settingsPath()))
+  const inClear =
+    Object.values(networkPreferences ?? {}).some((preference) =>
+      Boolean(preference.proxy?.password)
+    ) || Boolean(downloadProxy?.password)
   if (!inClear) return
   await updateJson(settingsPath(), (current) => passwordsSealed(sanitizeSettings(current)))
 }
@@ -321,10 +369,12 @@ export function saveSettings(
     return Promise.reject(new Error('Choose different start and stop times and at least one day.'))
   }
   let passwords: Map<string, string> | undefined
+  let downloadPassword: string | undefined
   return updateJson(
     settingsPath(),
     (current) => {
       passwords = new Map(inMemory)
+      downloadPassword = downloadProxyMemory
       const saved = sanitizeSettings(current)
       const merged = { ...saved, ...(isRecord(patch) ? patch : {}) }
       if (isRecord(patch) && 'defaultDestinationDir' in patch && !patch.defaultDestinationDir) {
@@ -337,6 +387,14 @@ export function saveSettings(
           passwords
         ) as NetworkPreferences
       }
+      if (isRecord(patch) && 'downloadProxy' in patch) {
+        merged.downloadProxy = withSavedDownloadProxy(patch.downloadProxy, saved.downloadProxy, {
+          get: () => downloadPassword,
+          set: (password) => {
+            downloadPassword = password
+          }
+        })
+      }
       return passwordsSealed(sanitizeSettings(merged))
     },
     prepare ? (next, current) => prepare(next, sanitizeSettings(current)) : undefined
@@ -345,6 +403,7 @@ export function saveSettings(
     if (passwords) {
       inMemory.clear()
       for (const [id, password] of passwords) inMemory.set(id, password)
+      downloadProxyMemory = downloadPassword
     }
   })
 }

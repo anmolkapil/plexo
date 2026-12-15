@@ -22,6 +22,7 @@ import type {
   DownloadUpdate,
   HttpDownloadState,
   NzbDownloadState,
+  ProxyConfig,
   TorrentDownloadState
 } from '../src/shared/types'
 import { Origin, sha256, type OriginOptions } from './origin'
@@ -97,6 +98,8 @@ interface StartOptions {
   destinationDir?: string
   /** For a torrent: the files to download, by index. */
   selectedFiles?: number[]
+  /** A proxy for this download only, as New download's Proxy row sets one. */
+  proxy?: ProxyConfig
 }
 
 interface Tracked {
@@ -289,12 +292,18 @@ export class PlexoApp {
             selectedFiles: options.selectedFiles
           }
         : probe.kind === 'nzb'
-          ? { ...common, kind: 'nzb', nzbHash: probe.nzb.hash }
+          ? {
+              ...common,
+              kind: 'nzb',
+              nzbHash: probe.nzb.hash,
+              ...(options.proxy && { proxy: options.proxy })
+            }
           : {
               ...common,
               kind: 'http',
               requestedUrl: probe.requestedUrl,
-              streamsPerNetwork: options.streamsPerNetwork
+              streamsPerNetwork: options.streamsPerNetwork,
+              ...(options.proxy && { proxy: options.proxy })
             }
     )
     this.tracked.set(id, { expectedSha, destBefore, destinationDir })

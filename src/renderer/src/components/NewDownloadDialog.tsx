@@ -1,4 +1,4 @@
-import type { ProbeResult, UsenetServer } from '@shared/types'
+import type { ProbeResult, ProxyConfig, UsenetServer } from '@shared/types'
 import { categoryDirectory, downloadCategory } from '@shared/downloadCategories'
 import { cn } from 'cn'
 import {
@@ -18,6 +18,7 @@ import { useNetworkUsage } from '../hooks/useNetworks'
 import { useNetworkVisuals } from '../hooks/useNetworkVisuals'
 import { useDownloadSchedule } from '../hooks/useDownloadSchedule'
 import { useAppStore } from '../store/useAppStore'
+import { draftFromProxy, proxyFromDraft, type ProxyDraft } from '../utils/proxyForm'
 import {
   acceptedLink,
   describeError,
@@ -27,12 +28,14 @@ import {
   toDisplayPath
 } from '../utils/format'
 import { Button } from './ui/button'
+import { Checkbox } from './ui/checkbox'
 import { Dialog, DialogContent, DialogTitle } from './ui/dialog'
 import { ToggleGroup, ToggleGroupItem } from './ui/toggle-group'
 import { TorrentFileList } from './TorrentFiles'
 import { UsenetServerDialog } from './UsenetServerDialog'
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip'
 import { NetworkEditPopover } from './NetworkEditPopover'
+import { ProxyFields } from './ProxyFields'
 
 type ProbeState =
   | { status: 'idle' }
@@ -73,6 +76,48 @@ function NetworkListNotice({
         Scan again
       </Button>
     </span>
+  )
+}
+
+function DownloadProxyRow({
+  proxy,
+  onChange
+}: {
+  proxy: ProxyConfig | undefined
+  onChange: (proxy: ProxyConfig | undefined) => void
+}): React.JSX.Element {
+  const [draft, setDraft] = useState<ProxyDraft>(() => ({
+    ...draftFromProxy(proxy),
+    password: proxy?.password ?? ''
+  }))
+
+  function edit(patch: Partial<ProxyDraft>): void {
+    const next = { ...draft, ...patch }
+    setDraft(next)
+    onChange(next.enabled ? proxyFromDraft(next) : undefined)
+  }
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex items-center gap-3">
+        <div className={labelClass}>Proxy</div>
+        <label className="flex cursor-pointer items-center gap-2 text-[12.5px] select-none">
+          <Checkbox
+            checked={draft.enabled}
+            onCheckedChange={(checked) => edit({ enabled: Boolean(checked) })}
+          />
+          Enable proxy
+        </label>
+      </div>
+      {draft.enabled && (
+        <div className="flex flex-col gap-2 pl-[76px]">
+          <p className="text-[10.5px] leading-snug text-muted-foreground">
+            For this download only, in place of the download proxy (Settings) and the networks’ own.
+          </p>
+          <ProxyFields id="own" draft={draft} set={edit} saved={undefined} />
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -147,6 +192,7 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
   const [skippedFiles, setSkippedFiles] = useState<number[]>([])
   // For this download only: the next one starts on Auto again.
   const [streamsChoice, setStreamsChoice] = useState<StreamsChoice>('auto')
+  const [ownProxy, setOwnProxy] = useState<ProxyConfig | undefined>(undefined)
   // The news server, for an NZB: undefined until it has been asked for, null when there's none.
   const [server, setServer] = useState<UsenetServer | null | undefined>(undefined)
   const [serverOpen, setServerOpen] = useState(false)
@@ -389,12 +435,18 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
               selectedFiles: skippedFiles.length > 0 ? chosenFiles : undefined
             }
           : probe.result.kind === 'nzb'
-            ? { ...common, kind: 'nzb', nzbHash: probe.result.nzb.hash }
+            ? {
+                ...common,
+                kind: 'nzb',
+                nzbHash: probe.result.nzb.hash,
+                ...(ownProxy && { proxy: ownProxy })
+              }
             : {
                 ...common,
                 kind: 'http',
                 requestedUrl: probe.result.requestedUrl,
-                streamsPerNetwork: streamsChoice === 'auto' ? undefined : streamsChoice
+                streamsPerNetwork: streamsChoice === 'auto' ? undefined : streamsChoice,
+                ...(ownProxy && { proxy: ownProxy })
               },
         linkId
       )
@@ -790,6 +842,8 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
             })}
           </div>
         </div>
+
+        {!torrent && <DownloadProxyRow proxy={ownProxy} onChange={setOwnProxy} />}
 
         {/* A torrent's speed comes from its peers, an NZB's connections are the server's, and an
             unsplittable file has one stream. */}

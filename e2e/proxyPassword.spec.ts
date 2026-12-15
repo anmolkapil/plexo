@@ -270,3 +270,269 @@ async function openProxyForm(plexo: PlexoApp): Promise<Locator> {
   await expect(form).toBeVisible()
   return form
 }
+
+/** The download proxy as the window was given it at launch. */
+function windowDownloadProxy(plexo: PlexoApp): Promise<ProxyConfig | undefined> {
+  return plexo.page.evaluate(() => window.plexo.initialState.downloadProxy)
+}
+
+/** The download proxy as app-settings.json has it, or undefined when none is saved. */
+async function savedDownloadProxy(plexo: PlexoApp): Promise<Record<string, unknown> | undefined> {
+  return JSON.parse(await readFile(settingsFile(plexo), 'utf-8')).downloadProxy
+}
+
+test.describe('the download proxy', () => {
+  test('stands in for the networks’ own proxies while on, and hands back when turned off', async ({
+    plexo,
+    serve
+  }) => {
+    const throughDownload = await serve({ size: 4 * BLOCK })
+    const throughNetwork = await serve({ size: 4 * BLOCK })
+    const download = await authProxy()
+    const network = await authProxy()
+    try {
+      // Either proxy would tunnel these downloads: only the download proxy may take the first.
+      await plexo.api.updateSettings({
+        downloadProxy: { ...proxyAt(download.port), password: SECRET },
+        networkPreferences: { a: { proxy: { ...proxyAt(network.port), password: SECRET } } }
+      })
+      await plexo.start(throughDownload.url(), throughDownload.sha256)
+      await plexo.waitForHttpStatus('completed', 30_000)
+      expect(download.accepted()).toBeGreaterThan(0)
+      expect(download.refused()).toBe(0)
+      expect(network.accepted()).toBe(0)
+
+      // Off again: the next download goes over the network's own proxy instead.
+      await plexo.api.updateSettings({
+        downloadProxy: { ...proxyAt(download.port), enabled: false }
+      })
+      await plexo.start(throughNetwork.url(), throughNetwork.sha256)
+      await plexo.waitForHttpStatus('completed', 30_000)
+      expect(network.accepted()).toBeGreaterThan(0)
+      expect(network.refused()).toBe(0)
+    } finally {
+      await download.close()
+      await network.close()
+    }
+  })
+
+  test('its password is sealed, never sent to the window, and kept across a launch', async ({
+    plexo,
+    serve
+  }) => {
+    const origin = await serve({ size: 8 * BLOCK })
+    const proxy = await authProxy()
+    try {
+      const sealing = await canSeal(plexo)
+      await plexo.api.updateSettings({
+        downloadProxy: { ...proxyAt(proxy.port), password: SECRET }
+      })
+      expect(await readFile(settingsFile(plexo), 'utf-8')).not.toContain(SECRET)
+
+      await plexo.start(origin.url(), origin.sha256)
+      await plexo.waitForHttpStatus('completed', 30_000)
+      expect(proxy.accepted()).toBeGreaterThan(0)
+      expect(proxy.refused()).toBe(0)
+
+      // As the window sends it when another field changes: no password, which keeps the saved one.
+      await plexo.api.updateSettings({ downloadProxy: proxyAt(proxy.port) })
+      expect(await readFile(settingsFile(plexo), 'utf-8')).not.toContain(SECRET)
+
+      await plexo.relaunch()
+      const shown = await windowDownloadProxy(plexo)
+      expect(shown?.password).toBeUndefined()
+      if (!sealing) {
+        // No keychain: it was kept only until Plexo quit.
+        expect(shown?.hasPassword).toBeUndefined()
+        return
+      }
+      expect(shown?.hasPassword).toBe(true)
+
+      const acceptedBefore = proxy.accepted()
+      await plexo.start(origin.url(), origin.sha256, { fileName: 'again.bin' })
+      await plexo.waitForHttpStatus('completed', 30_000)
+      expect(proxy.accepted()).toBeGreaterThan(acceptedBefore)
+      expect(proxy.refused()).toBe(0)
+    } finally {
+      await proxy.close()
+    }
+  })
+})
+
+test.describe('the download proxy form', () => {
+  test.beforeEach(async ({ plexo }) => {
+    test.skip(!(await canSeal(plexo)), 'needs a keychain to keep the password across a launch')
+    await plexo.api.updateSettings({ downloadProxy: { ...proxyAt(8080), password: SECRET } })
+    await plexo.relaunch()
+    expect(await savedDownloadProxy(plexo)).toMatchObject({ sealedPassword: expect.any(String) })
+  })
+
+  test('shows the saved password without giving it away, and drops it when the host changes', async ({
+    plexo
+  }) => {
+    const { sealedPassword } = (await savedDownloadProxy(plexo))!
+    const page = plexo.page
+    await page.getByRole('button', { name: 'Settings', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: 'Settings' })
+    await dialog.getByRole('button', { name: /^Proxy/ }).click()
+    await expect(dialog.getByRole('heading', { name: 'Download proxy' })).toBeVisible()
+
+    // Enabled, the fields show the saved password as there, never as text.
+    await dialog.getByRole('switch').click()
+    const password = dialog.getByLabel(/^Password/)
+    await expect(password).toHaveValue('')
+    await expect(password).toHaveAttribute('placeholder', 'Saved')
+    await expect(dialog.getByLabel('Host / IP')).toHaveValue('127.0.0.1')
+
+    // A changed host with no password typed drops the saved one, as the network's form does.
+    await dialog.getByLabel('Host / IP').fill('proxy.example.test')
+    await expect(
+      dialog.getByText(/only goes to the proxy and username it was saved for/)
+    ).toBeVisible()
+    await dialog.getByRole('button', { name: 'Save' }).click()
+    await expect(dialog).toBeHidden()
+    await expect
+      .poll(() => savedDownloadProxy(plexo))
+      .toEqual({ ...proxyAt(8080), host: 'proxy.example.test' })
+    expect(await readFile(settingsFile(plexo), 'utf-8')).not.toContain(SECRET)
+    expect(sealedPassword).toEqual(expect.any(String))
+  })
+
+  test('keeps the saved password when only the switch changes, and the sidebar says where it points', async ({
+    plexo
+  }) => {
+    const { sealedPassword } = (await savedDownloadProxy(plexo))!
+    const page = plexo.page
+    await page.getByRole('button', { name: 'Settings', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: 'Settings' })
+    await dialog.getByRole('button', { name: /^Proxy/ }).click()
+    await expect(dialog.getByRole('button', { name: /^Proxy/ })).toHaveAttribute(
+      'aria-current',
+      'page'
+    )
+
+    // Off and back on without retyping anything: the saved password stays.
+    const proxySection = dialog.locator('section', { hasText: 'Proxy server' })
+    const enabled = proxySection.getByRole('switch')
+    await enabled.click()
+    await enabled.click()
+    await dialog.getByRole('button', { name: 'Save' }).click()
+    await expect(dialog).toBeHidden()
+    await expect.poll(() => savedDownloadProxy(plexo)).toMatchObject({ sealedPassword })
+  })
+})
+
+test.describe('the download’s own proxy', () => {
+  const manifestOf = (plexo: PlexoApp, id: string): Promise<string> =>
+    readFile(join(plexo.dirs.userData, 'downloads', id, 'manifest.json'), 'utf-8')
+
+  test('stands in for the download proxy and the networks’ own, for that download only', async ({
+    plexo,
+    serve
+  }) => {
+    const origin = await serve({ size: 4 * BLOCK })
+    const later = await serve({ size: 4 * BLOCK })
+    const own = await authProxy()
+    const global = await authProxy()
+    const network = await authProxy()
+    try {
+      // Every level is set, each to its own proxy: only the download's own may take this one.
+      await plexo.api.updateSettings({
+        downloadProxy: { ...proxyAt(global.port), password: SECRET },
+        networkPreferences: { a: { proxy: { ...proxyAt(network.port), password: SECRET } } }
+      })
+      await plexo.start(origin.url(), origin.sha256, {
+        proxy: { ...proxyAt(own.port), password: SECRET }
+      })
+      await plexo.waitForHttpStatus('completed', 30_000)
+      expect(own.accepted()).toBeGreaterThan(0)
+      expect(own.refused()).toBe(0)
+      expect(global.accepted()).toBe(0)
+      expect(network.accepted()).toBe(0)
+
+      // The next download takes none of that: it starts on Auto, over the download proxy.
+      await plexo.start(later.url(), later.sha256)
+      await plexo.waitForHttpStatus('completed', 30_000)
+      expect(global.accepted()).toBeGreaterThan(0)
+      expect(network.accepted()).toBe(0)
+    } finally {
+      await own.close()
+      await global.close()
+      await network.close()
+    }
+  })
+
+  test('its password is sealed in the download’s manifest, and a relaunch resumes through it', async ({
+    plexo,
+    serve
+  }) => {
+    const origin = await serve({ size: 32 * BLOCK })
+    const proxy = await authProxy()
+    try {
+      const sealing = await canSeal(plexo)
+      const id = await plexo.start(origin.url(), origin.sha256, {
+        proxy: { ...proxyAt(proxy.port), password: SECRET }
+      })
+      await expect.poll(() => proxy.accepted(), { timeout: 15_000 }).toBeGreaterThan(0)
+      await plexo.api.pauseDownload(id)
+
+      // Never in the clear, with or without a keychain; and not in the request either.
+      const manifest = JSON.parse(await manifestOf(plexo, id))
+      expect(await manifestOf(plexo, id)).not.toContain(SECRET)
+      expect(manifest.requestPayload.proxy).toBeUndefined()
+      if (sealing) {
+        expect(manifest.sealedProxy).toEqual(expect.any(String))
+      } else {
+        // Without a keychain it isn't kept at all: a resume falls back to the other proxies.
+        expect(manifest.sealedProxy).toBeUndefined()
+      }
+
+      const acceptedBefore = proxy.accepted()
+      await plexo.relaunch()
+      await plexo.api.resumeDownload(id)
+      await plexo.waitForHttpStatus('completed', 30_000)
+      if (sealing) {
+        // The whole rest of the file came over the same proxy, its password unsealed.
+        expect(proxy.accepted()).toBeGreaterThan(acceptedBefore)
+        expect(proxy.refused()).toBe(0)
+      }
+    } finally {
+      await proxy.close()
+    }
+  })
+
+  test('the New download form sets one, its password going with the start', async ({
+    plexo,
+    serve
+  }) => {
+    const origin = await serve({ size: 4 * BLOCK })
+    const proxy = await authProxy()
+    try {
+      // Started from the UI, this lands where the form's Save to says: the OS folder picker,
+      // stubbed here to the test's folder (see stubNativeUi in ui.spec).
+      await plexo.evaluateMain(({ dialog }, dest) => {
+        dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [dest] })) as never
+      }, plexo.dirs.dest)
+      await plexo.newDownload()
+      const form = plexo.page.getByRole('dialog', { name: 'New download' })
+      await form.getByRole('textbox', { name: 'Link' }).fill(origin.url())
+      await expect(form.getByText('resumable')).toBeVisible()
+      await form.getByRole('button', { name: 'Change', exact: true }).click()
+
+      await form.getByRole('checkbox', { name: 'Enable proxy' }).check()
+      await form.getByLabel('Host / IP').fill('127.0.0.1')
+      await form.getByLabel('Port').fill(String(proxy.port))
+      await form.getByLabel(/^User/).fill(USERNAME)
+      await form.getByLabel(/^Password/).fill(SECRET)
+
+      await plexo.expectNextDownload(origin.sha256)
+      await form.getByRole('button', { name: 'Download', exact: true }).click()
+      await expect(form).toBeHidden()
+      await plexo.waitForHttpStatus('completed', 30_000)
+      expect(proxy.accepted()).toBeGreaterThan(0)
+      expect(proxy.refused()).toBe(0)
+    } finally {
+      await proxy.close()
+    }
+  })
+})

@@ -435,6 +435,33 @@ test.describe('NZB downloads', () => {
     }
   })
 
+  test('goes through the proxy set on the download, in place of the network’s own', async ({
+    plexo
+  }) => {
+    const server = await newsServer()
+    await useServer(plexo, server, { connections: 2 })
+    const own = await socksProxy()
+    const network = await socksProxy()
+    try {
+      // Both set, each to its own proxy: only the download's own may take it.
+      await plexo.api.updateSettings({
+        networkPreferences: {
+          a: { proxy: { enabled: true, type: 'socks5', host: '127.0.0.1', port: network.port } }
+        }
+      })
+      await plexo.start(await nzbOnDisk(server), server.expectedSha(), {
+        proxy: { enabled: true, type: 'socks5', host: '127.0.0.1', port: own.port }
+      })
+      await plexo.waitForNzbStatus('completed', 30_000)
+      expect(own.targets.length).toBeGreaterThan(0)
+      expect(new Set(own.targets)).toEqual(new Set([`127.0.0.1:${server.port}`]))
+      expect(network.targets).toEqual([])
+    } finally {
+      await own.close()
+      await network.close()
+    }
+  })
+
   test('the server test goes through the proxy set on the network, as downloads do', async ({
     plexo
   }) => {
