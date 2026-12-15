@@ -31,6 +31,9 @@ interface AppStore {
   interfacesError: string | null
   /** User customizations (name/color) per network interface id — persisted in the main process. */
   networkPreferences: NetworkPreferences
+  /** The download proxy (Settings → Proxy), as the window keeps it: whether it has a password,
+   * not the password — see downloadProxyForWindow. */
+  downloadProxy?: ProxyConfig
   /** A proxy password typed is kept only until Plexo quits: there's no keychain to seal it with. */
   noKeychain: boolean
 
@@ -50,6 +53,8 @@ interface AppStore {
   downloadSchedule: DownloadSchedule | undefined
   /** The New download dialog, over whatever the window shows. */
   newDownloadOpen: boolean
+  chooseDownloadMode: boolean
+  setChooseDownloadMode: (choose: boolean) => void
   /** The Telegram dialog: sign-in, then the Saved Messages media browser. */
   telegramOpen: boolean
   openTelegram: () => void
@@ -74,8 +79,14 @@ interface AppStore {
   formKey: number
   /** The link last started: still on the clipboard afterwards, so not offered again. */
   startedUrl: string
+  /** Links chosen for a batch, under review in New download before one start submits them all. */
+  batchLinks: string[]
+  /** Opens New download reviewing `links` as one batch: one form, one start for all of them. */
+  startBatch: (links: string[]) => void
   /** Persisted — the last folder picked, falling back to downloadsDir. */
   destinationDir: string
+  categorizeDownloads: boolean
+  setCategorizeDownloads: (enabled: boolean) => void
 
   /** Asks the main process for the network list now; it also pushes every change. */
   loadInterfaces: () => Promise<void>
@@ -130,7 +141,7 @@ function persist(patch: AppSettings): void {
 
 /** A proxy as the window keeps it once saved: whether it has a password, not the password. None
  * sent keeps the one it had, if main kept it: for the same proxy and username only. */
-function withoutPassword({ password, ...proxy }: ProxyConfig, had: boolean): ProxyConfig {
+export function withoutPassword({ password, ...proxy }: ProxyConfig, had: boolean): ProxyConfig {
   return { ...proxy, hasPassword: password === undefined ? had : password !== '' }
 }
 
@@ -143,6 +154,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   interfacesStatus: 'idle',
   interfacesError: null,
   networkPreferences: initial.networkPreferences,
+  downloadProxy: initial.downloadProxy,
   noKeychain: initial.noKeychain === true,
   themeSource: initial.themeSource,
 
@@ -156,6 +168,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
   setDownloadFilter: (downloadFilter) => set({ downloadFilter }),
   downloadSchedule: initial.downloadSchedule,
   newDownloadOpen: false,
+  chooseDownloadMode: false,
+  setChooseDownloadMode: (chooseDownloadMode) => set({ chooseDownloadMode }),
   telegramOpen: false,
   openTelegram: () => set({ telegramOpen: true }),
   closeTelegram: () => set({ telegramOpen: false }),
@@ -177,10 +191,23 @@ export const useAppStore = create<AppStore>((set, get) => ({
   shownId: null,
   formKey: 0,
   startedUrl: '',
+  batchLinks: [],
+  startBatch: (links) => {
+    if (!links.length) return
+    set((state) => ({
+      batchLinks: links,
+      draftUrl: '',
+      shownId: null,
+      newDownloadOpen: true,
+      chooseDownloadMode: false,
+      formKey: state.formKey + 1
+    }))
+  },
   defaultDestinationDir: initial.defaultDestinationDir,
   // Main has already checked this folder exists. Never fall back to the raw pinned setting here:
   // it may point to a removed drive, while destinationDir has safely fallen back to Downloads.
   destinationDir: initial.destinationDir ?? initial.downloadsDir,
+  categorizeDownloads: initial.categorizeDownloads ?? true,
 
   loadInterfaces: async () => {
     // A re-scan keeps showing the last result rather than flashing back to 'loading'.
@@ -257,7 +284,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
   openNewDownload: (link) =>
     set((state) => ({
       newDownloadOpen: true,
+      chooseDownloadMode: link === undefined,
       formKey: state.formKey + 1,
+      // A batch under review gives way to this: its links are gone unless chosen again.
+      batchLinks: [],
       ...(link === undefined ? {} : { draftUrl: link })
     })),
 
@@ -265,7 +295,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const { links, shownId } = get()
     if (shownId) return get().finishLink(shownId, false)
     if (links.length > 0) return get().showLink(links[links.length - 1].id)
-    set({ newDownloadOpen: false })
+    set({ newDownloadOpen: false, batchLinks: [] })
   },
 
   receiveLinks: async () => {
@@ -274,7 +304,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const known = new Set(get().links.map((link) => link.id))
     const arrived = pending.filter((link) => !known.has(link.id) && !letGo.has(link.id))
     if (arrived.length === 0) return
-    set({ links: [...get().links, ...arrived], newDownloadOpen: true })
+    set({ links: [...get().links, ...arrived], newDownloadOpen: true, chooseDownloadMode: false })
     get().showLink(arrived[arrived.length - 1].id)
   },
 
@@ -331,6 +361,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
 
   setDraftUrl: (draftUrl) => set({ draftUrl }),
+  setCategorizeDownloads: (categorizeDownloads) => {
+    set({ categorizeDownloads })
+    persist({ categorizeDownloads })
+  },
   setDestinationDir: (destinationDir) => {
     set({ destinationDir })
     if (!get().defaultDestinationDir) {

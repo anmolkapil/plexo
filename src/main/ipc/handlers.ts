@@ -40,6 +40,7 @@ import { NetworkMonitor } from '../network/interfaces'
 import {
   canSealPasswords,
   carryOverNetworkPreferences,
+  downloadProxyForWindow,
   loadSettings,
   networkPreferencesForWindow,
   saveSettings
@@ -190,6 +191,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
         themeSource: currentThemeSource(),
         // Proxy passwords stay in the main process: the window only learns there is one.
         networkPreferences: networkPreferencesForWindow(settings.networkPreferences ?? {}),
+        downloadProxy: downloadProxyForWindow(settings.downloadProxy),
         downloadsAtOnce: settings.downloadsAtOnce ?? DOWNLOADS_AT_ONCE.default,
         speedLimit: settings.speedLimit,
         slowMode: settings.slowMode ?? false,
@@ -197,6 +199,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
         speedUnit: settings.speedUnit ?? 'bytes',
         destinationDir: destinationExists ? effectiveDir : undefined,
         defaultDestinationDir: settings.defaultDestinationDir,
+        categorizeDownloads: settings.categorizeDownloads,
         ...(!canSealPasswords() && { noKeychain: true })
       } satisfies InitialState
     } catch (error) {
@@ -340,11 +343,17 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
     return server
   })
   handle('saveUsenetBackup', async (_event, input) => saveUsenetBackup(input))
-  // Over a network a download would use, with its proxy (see testUsenetServer).
+  // Over a network a download would use, with its proxy — the download proxy when it's on,
+  // otherwise the network's own (see testUsenetServer).
   handle('testUsenetServer', async (_event, input, backup) => {
     const server = await serverFromInput(input, backup === true)
-    const preferences = (await loadSettings()).networkPreferences ?? {}
-    return testUsenetServer(server, await networks.refresh(), preferences)
+    const settings = await loadSettings()
+    return testUsenetServer(
+      server,
+      await networks.refresh(),
+      settings.networkPreferences ?? {},
+      settings.downloadProxy
+    )
   })
 
   handle('updateState', () => updateState())

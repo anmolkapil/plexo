@@ -580,8 +580,13 @@ export interface AppSettings {
   /** Pinned default destination folder. When set, new downloads start here rather than
    * remembering one-off folder changes. */
   defaultDestinationDir?: string
+  /** Automatically place direct downloads in folders by file type (default: on). */
+  categorizeDownloads?: boolean
   /** User customizations (name/color) per network interface id. */
   networkPreferences?: NetworkPreferences
+  /** A proxy every HTTP and Usenet download goes through while it's enabled, in place of the
+   * networks' own (see NetworkPreference.proxy). Disabled or absent, the networks' own apply. */
+  downloadProxy?: ProxyConfig
   /** How many downloads run at once; the rest wait in the queue. */
   downloadsAtOnce?: number
   /** Bytes a second every download together may take, over every network; unset: no limit. */
@@ -613,6 +618,8 @@ export interface InitialState {
   downloadsDir: string
   themeSource: ThemeSource
   networkPreferences: NetworkPreferences
+  /** The download proxy as the window may see it: whether it has a password, never the password. */
+  downloadProxy?: ProxyConfig
   downloadsAtOnce: number
   speedLimit?: number
   slowMode: boolean
@@ -621,6 +628,7 @@ export interface InitialState {
   /** The last folder picked, if it still exists — otherwise the renderer uses downloadsDir. */
   destinationDir?: string
   defaultDestinationDir?: string
+  categorizeDownloads?: boolean
   /** This computer has no keychain to seal a proxy's password with: one typed is kept only until
    * Plexo quits (see main/settings.ts). */
   noKeychain?: boolean
@@ -648,6 +656,9 @@ export interface StartHttpDownloadRequest extends StartDownloadRequestBase {
   /** Streams per network the user picked; left out, the count is decided automatically. */
   streamsPerNetwork?: number
   browser?: BrowserContext
+  /** A proxy for this download only, in place of the download proxy and each network's own.
+   * Torrents and Telegram don't take one: their transfers have no proxy to go through. */
+  proxy?: ProxyConfig
 }
 
 /** The fields of chrome.cookies.Cookie that decide where it's sent. */
@@ -701,6 +712,8 @@ export interface StartNzbDownloadRequest extends StartDownloadRequestBase {
   kind: 'nzb'
   /** The download starts from the NZB retained when it was probed (see NzbInfo.hash). */
   nzbHash: string
+  /** A proxy for this download only, in place of the download proxy and each network's own. */
+  proxy?: ProxyConfig
 }
 
 export type StartDownloadRequest =

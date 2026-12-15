@@ -22,6 +22,7 @@ import type {
   DownloadUpdate,
   HttpDownloadState,
   NzbDownloadState,
+  ProxyConfig,
   TorrentDownloadState
 } from '../src/shared/types'
 import { Origin, sha256, type OriginOptions } from './origin'
@@ -97,6 +98,8 @@ interface StartOptions {
   destinationDir?: string
   /** For a torrent: the files to download, by index. */
   selectedFiles?: number[]
+  /** A proxy for this download only, as New download's Proxy row sets one. */
+  proxy?: ProxyConfig
 }
 
 interface Tracked {
@@ -288,12 +291,18 @@ export class PlexoApp {
             selectedFiles: options.selectedFiles
           }
         : probe.kind === 'nzb'
-          ? { ...common, kind: 'nzb', nzbHash: probe.nzb.hash }
+          ? {
+              ...common,
+              kind: 'nzb',
+              nzbHash: probe.nzb.hash,
+              ...(options.proxy && { proxy: options.proxy })
+            }
           : {
               ...common,
               kind: 'http',
               requestedUrl: probe.requestedUrl,
-              streamsPerNetwork: options.streamsPerNetwork
+              streamsPerNetwork: options.streamsPerNetwork,
+              ...(options.proxy && { proxy: options.proxy })
             }
     )
     this.tracked.set(id, { expectedSha, destBefore, destinationDir })
@@ -302,11 +311,11 @@ export class PlexoApp {
 
   /** For downloads started through the UI rather than start(): declares what the next one
    * should produce, so the automatic checks can verify it. Call before clicking Start. */
-  async expectNextDownload(expectedSha: string): Promise<void> {
+  async expectNextDownload(expectedSha: string, destinationDir = this.dirs.dest): Promise<void> {
     this.nextDownload = {
       expectedSha,
-      destBefore: await readdir(this.dirs.dest),
-      destinationDir: this.dirs.dest
+      destBefore: existsSync(destinationDir) ? await readdir(destinationDir) : [],
+      destinationDir
     }
   }
 
@@ -317,6 +326,8 @@ export class PlexoApp {
     const link = this.page.getByRole('textbox', { name: 'Link' })
     if (!(await link.isVisible())) {
       await this.page.getByRole('button', { name: 'New download' }).first().click()
+      const single = this.page.getByRole('button', { name: 'Single download' })
+      if (await single.isVisible()) await single.click()
     }
     return link
   }
