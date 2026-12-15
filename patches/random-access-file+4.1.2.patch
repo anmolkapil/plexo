@@ -1,0 +1,15 @@
+diff --git a/node_modules/random-access-file/index.js b/node_modules/random-access-file/index.js
+index 5e0ed88..a1dc130 100644
+--- a/node_modules/random-access-file/index.js
++++ b/node_modules/random-access-file/index.js
+@@ -80,7 +80,9 @@ module.exports = class RandomAccessFile extends RandomAccessStorage {
+     else ondir(null)
+ 
+     function ondir (err) {
+-      if (err) return req.callback(err)
++      // Windows refuses to mkdir a drive root (EPERM) even though it is there. Opening the file
++      // says whether the folder can really be written to.
++      if (err && err.code !== 'EPERM') return req.callback(err)
+       fs.open(self.filename, mode, onopen)
+     }
+ 
