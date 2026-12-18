@@ -118,6 +118,51 @@ test.describe('persisted state on disk @smoke', () => {
     })
   }
 
+  test('a manifest damaged into something that still parses is restored from the checkpoint', async ({
+    plexo,
+    serve,
+    dirs
+  }) => {
+    const { id } = await pausedDownload(plexo, serve)
+    await plexo.quit()
+    const manifestPath = join(dirs.userData, 'downloads', id, 'manifest.json')
+    await writeFile(`${manifestPath}.tmp`, await readFile(manifestPath))
+    await writeFile(manifestPath, '{}')
+    await plexo.launch()
+
+    expect((await plexo.currentHttp())?.id).toBe(id)
+    expect(JSON.parse(await readFile(manifestPath, 'utf-8')).state.id).toBe(id)
+    expect(existsSync(`${manifestPath}.tmp`)).toBe(false)
+    await plexo.api.resumeDownload(id)
+    await plexo.waitForHttpStatus('completed')
+  })
+
+  test('another version’s manifest is cleared, whatever checkpoint lies beside it', async ({
+    plexo,
+    serve,
+    dirs
+  }) => {
+    const { id } = await pausedDownload(plexo, serve)
+    const destinationPath = (await plexo.currentHttp())!.destinationPath
+    await plexo.quit()
+    const manifestPath = join(dirs.userData, 'downloads', id, 'manifest.json')
+    await writeFile(`${manifestPath}.tmp`, await readFile(manifestPath))
+    // A layout this version doesn't read: not damage, so the checkpoint doesn't stand in for it.
+    await writeFile(
+      manifestPath,
+      JSON.stringify({
+        version: 5,
+        partialPath: `${destinationPath}.plexo`,
+        state: { id, destinationPath, status: 'paused' }
+      })
+    )
+    await plexo.launch()
+
+    expect(await plexo.currentHttp()).toBeNull()
+    await expect.poll(() => existsSync(join(dirs.userData, 'downloads', id))).toBe(false)
+    await expect.poll(() => existsSync(`${destinationPath}.plexo`)).toBe(false)
+  })
+
   test('a checkpoint cut short is not taken for the manifest', async ({ plexo, serve, dirs }) => {
     const { id } = await pausedDownload(plexo, serve)
     await plexo.quit()
@@ -128,6 +173,26 @@ test.describe('persisted state on disk @smoke', () => {
     await plexo.launch()
     expect(await plexo.currentHttp()).toBeNull()
     await expect.poll(() => existsSync(join(dirs.userData, 'downloads', id))).toBe(false)
+  })
+
+  test('a checkpoint cut short doesn’t stop a damaged manifest’s partial data being cleared', async ({
+    plexo,
+    serve,
+    dirs
+  }) => {
+    const { id } = await pausedDownload(plexo, serve)
+    const destinationPath = (await plexo.currentHttp())!.destinationPath
+    await plexo.quit()
+    const manifestPath = join(dirs.userData, 'downloads', id, 'manifest.json')
+    const saved = await readFile(manifestPath)
+    await writeFile(`${manifestPath}.tmp`, saved.subarray(0, saved.length >> 1))
+    // Not a manifest any more, but it still says where its partial data is.
+    await writeFile(manifestPath, JSON.stringify({ partialPath: `${destinationPath}.plexo` }))
+    await plexo.launch()
+
+    expect(await plexo.currentHttp()).toBeNull()
+    await expect.poll(() => existsSync(join(dirs.userData, 'downloads', id))).toBe(false)
+    await expect.poll(() => existsSync(`${destinationPath}.plexo`)).toBe(false)
   })
 
   test('a leftover checkpoint beside a sound manifest is cleared', async ({

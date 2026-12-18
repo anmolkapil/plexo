@@ -386,6 +386,12 @@ function isCurrentManifest(value: unknown, id: string): value is PersistedDownlo
   return manifest?.version === 7 && manifest.state?.id === id
 }
 
+/** A manifest another version of Plexo wrote: whole, but not one this version reads. */
+function isOtherVersion(value: unknown): boolean {
+  const version = (value as { version?: unknown } | null)?.version
+  return typeof version === 'number' && version !== 7
+}
+
 /**
  * Where a saved download that can't be restored kept its partial data beside its destination:
  * only what is unmistakably Plexo's, so that a damaged manifest can never point it at a real file.
@@ -851,23 +857,33 @@ export class DownloadManager {
         const temporaryPath = `${this.manifestPath(id)}.tmp`
         let persisted: unknown
         try {
+          let unreadable: unknown = null
           try {
             persisted = JSON.parse(await readFile(this.manifestPath(id), 'utf-8'))
           } catch (error) {
             if (!(error instanceof SyntaxError || isNotFound(error))) throw error
-            // A crash can leave the manifest missing or garbled while the checkpoint that was
-            // about to replace it is whole: a flushed one is as good as the manifest itself.
-            const checkpoint: unknown = await readFile(temporaryPath, 'utf-8').then(
-              (text) => JSON.parse(text),
-              (unread: unknown) => {
-                // None left, which is the usual case: the manifest's own error is the one to act on.
-                if (isNotFound(unread)) return undefined
+            unreadable = error
+          }
+          // A crash can leave the manifest missing, garbled or damaged into something that still
+          // parses (`{}`) while the checkpoint that was about to replace it is whole: a flushed
+          // one is as good as the manifest itself. Another version's manifest is not damage, and
+          // is cleared below as it always was, checkpoint or not.
+          if (
+            unreadable !== null ||
+            !(isCurrentManifest(persisted, id) || isOtherVersion(persisted))
+          ) {
+            const checkpoint: unknown = await readFile(temporaryPath, 'utf-8')
+              .then((text) => JSON.parse(text))
+              .catch((unread: unknown) => {
+                // None left, which is the usual case, or one cut short: no checkpoint either way,
+                // and the manifest is judged as it is.
+                if (isNotFound(unread) || unread instanceof SyntaxError) return undefined
                 throw unread
-              }
-            )
-            if (!isCurrentManifest(checkpoint, id)) throw error
-            await renameWithRetry(temporaryPath, this.manifestPath(id))
-            persisted = checkpoint
+              })
+            if (isCurrentManifest(checkpoint, id)) {
+              await renameWithRetry(temporaryPath, this.manifestPath(id))
+              persisted = checkpoint
+            } else if (unreadable !== null) throw unreadable
           }
           await rm(temporaryPath, { force: true }).catch(() => {})
         } catch (error) {
