@@ -1,3 +1,5 @@
+import { join } from 'node:path'
+import { app } from 'electron'
 import { reportFailure } from '../reporting'
 import type {
   BrowserContext,
@@ -21,6 +23,7 @@ import {
 import { downloadChunk, fetchRange, HttpStatusError, RemoteChangedError } from './chunkDownloader'
 import { compareVersion, type FileVersion } from './fileVersion'
 import { interleave, MAX_STREAMS_PER_NETWORK, startingStreams } from './plan'
+import { pathMemory, pathMemoryId, type PathHint } from './pathMemory'
 import { partEnd, pickWork, type SchedulerPolicy, type Segment, type Work } from './scheduler'
 import {
   delay,
@@ -72,6 +75,8 @@ interface Attempt {
   abortReason: AbortReason | null
   /** What the server's answer cost, for diagnosing slow connections (see PLEXO_DEBUG). */
   response: { ttfbMs: number; reusedSocket: boolean } | null
+  /** Quiet or crawling: scheduler prefers a cross-NIC hedge. */
+  stalled: boolean
 }
 
 /** What became of an attempt's request. */
@@ -178,8 +183,11 @@ const SCHEDULER_POLICY: SchedulerPolicy = {
   hedgeAfterMs: testKnobs.hedgeAfterMs,
   maxHedgesPerBlock: 2,
   startupMs: 1000,
-  minSplitBytes: 256 * 1024
+  minSplitBytes: 256 * 1024,
+  stallHedgeAfterMs: Math.max(250, Math.floor(testKnobs.hedgeAfterMs / 2))
 }
+/** No useful bytes on a network for this long while work remains: Standby spare stream. */
+const NETWORK_STALL_MS = 165
 
 /** What a split fetched ahead of its block's frontier before it ended, and who fetched it. */
 interface AheadSegment extends Segment {
@@ -194,7 +202,8 @@ export function splittable(request: StartHttpDownloadRequest): boolean {
 }
 
 /** How many streams a download runs is only for it to work out when there can be more than one,
- * and unless a test fixes it. On Auto, it shares each network with the others running on it. */
+ * and unless a test fixes it. On Auto, it shares each network with the others running on it —
+ * the process-wide per-NIC budget (LinkShare role). */
 function concurrencyFor(
   request: StartHttpDownloadRequest,
   host: TransferHost
@@ -206,6 +215,10 @@ function concurrencyFor(
         Math.floor(MAX_STREAMS_PER_NETWORK / Math.max(1, host.downloadsOn(networkId)))
       )
     : new ConcurrencyController(picked, false)
+}
+
+function pathsFile(): string {
+  return join(app.getPath('userData'), 'paths-v1.json')
 }
 
 /** The streams per network the user picked for this download, if they didn't leave it on Auto. */
@@ -348,6 +361,10 @@ export class HttpTransfer implements Transfer {
   private linkRefresh: { refused: string; refreshed: Promise<boolean> } | null = null
   /** The links a block came in from this run. */
   private servedLinks = new Set<string>()
+  /** Peak useful speed per network this run (for PathMemory). */
+  private peakSpeed = new Map<string, number>()
+  /** Peak live stream count per network this run. */
+  private peakStreamsByNetwork = new Map<string, number>()
 
   constructor(
     private readonly runtime: HttpTransferTarget,
@@ -355,6 +372,42 @@ export class HttpTransfer implements Transfer {
   ) {
     this.acceptedVersions = [requestedVersion(runtime.requestPayload)]
     this.concurrency = concurrencyFor(runtime.requestPayload, host)
+    this.applyPathHints()
+  }
+
+  /** Warm-start Auto concurrency from prior source×NIC runs (PathMemory). */
+  private applyPathHints(): void {
+    if (!this.concurrency) return
+    const { url, totalBytes } = this.runtime.requestPayload
+    const keys = this.runtime.state.networks.map((network) => network.id)
+    const memory = pathMemory(pathsFile())
+    for (const network of this.runtime.state.networks) {
+      const hint = memory.read(pathMemoryId(url, keys, network.id, totalBytes))
+      if (hint) this.concurrency.prefer(network.id, hint.streams, hint.sustained)
+    }
+  }
+
+  /** Persist useful Auto concurrency for the next run of this origin×NIC set. */
+  private learnPathHints(): void {
+    if (!this.concurrency || pickedStreams(this.runtime.requestPayload) !== undefined) return
+    const { url, totalBytes } = this.runtime.requestPayload
+    const keys = this.runtime.state.networks.map((network) => network.id)
+    const updates = new Map<string, PathHint>()
+    const at = new Date().toISOString()
+    for (const network of this.runtime.state.networks) {
+      if (network.bytesDownloaded < 2 * 1024 * 1024) continue
+      const streams = this.peakStreamsByNetwork.get(network.id) ?? 0
+      const rate = this.peakSpeed.get(network.id) ?? 0
+      if (streams < 1 || rate <= 0) continue
+      updates.set(pathMemoryId(url, keys, network.id, totalBytes), {
+        rate,
+        sustained: rate,
+        streams: Math.max(1, Math.min(MAX_STREAMS_PER_NETWORK, streams)),
+        gapMs: 0,
+        at
+      })
+    }
+    if (updates.size > 0) pathMemory(pathsFile()).save(updates)
   }
 
   /**
@@ -461,6 +514,8 @@ export class HttpTransfer implements Transfer {
     this.disk.reset()
     this.linkRefresh = null
     this.servedLinks.clear()
+    this.peakSpeed.clear()
+    this.peakStreamsByNetwork.clear()
   }
 
   /** Replaces accepted versions with the download's current requestPayload after a forced link refresh. */
@@ -593,9 +648,16 @@ export class HttpTransfer implements Transfer {
       const refreshes = this.refreshesByBlock.get(index) ?? 0
       // A hedge is optional work: it is only ever dropped, never counted against its block.
       const isPrimary = attempt.kind === 'primary'
-      if (isPrimary && refreshes >= MAX_REFRESHES_PER_BLOCK) continue
+      const crawling = isPrimary && this.isCrawling(chunk, self, now)
+      attempt.stalled = silent || crawling
 
-      if (silent || (isPrimary && this.isCrawling(chunk, self, now))) {
+      if (silent || crawling) {
+        if (isPrimary && refreshes >= MAX_REFRESHES_PER_BLOCK) {
+          // Reconnects exhausted: leave this NIC so another can take the slow tail (handoff).
+          this.avoidNetworkByBlock.set(index, attempt.networkId)
+          this.abortAttempt(attempt, 'refresh')
+          continue
+        }
         if (isPrimary) this.refreshesByBlock.set(index, refreshes + 1)
         this.abortAttempt(attempt, 'refresh')
       }
@@ -714,7 +776,8 @@ export class HttpTransfer implements Transfer {
       previousWriter: block.interfaceId,
       abort: new AbortController(),
       abortReason: null,
-      response: null
+      response: null,
+      stalled: false
     }
 
     if (work.kind === 'primary') {
@@ -1045,6 +1108,7 @@ export class HttpTransfer implements Transfer {
     // Its part is in, but the block may not be: it no longer holds it either way.
     if ((block.status as HttpBlockState['status']) !== 'completed') this.goIdle(chunk)
     recomputeAggregates(this.runtime.state, this.runtime.blocks)
+    if (this.runtime.blocks.every((entry) => entry.status === 'completed')) this.learnPathHints()
     this.host.scheduleUpdate()
     return 'continue'
   }
@@ -1244,7 +1308,10 @@ export class HttpTransfer implements Transfer {
     const inUse = this.runtime.state.networks.filter((network) => network.status === 'on')
     let writing = 0
     let held = 0
-    const networks = inUse.map(({ id }) => {
+    // A new stream takes a waiting block the moment it starts.
+    const waiting = this.runtime.blocks.filter((block) => block.status === 'pending').length
+    const networks = inUse.map((network) => {
+      const { id } = network
       let streams = 0
       let answered = 0
       let refused = 0
@@ -1258,11 +1325,30 @@ export class HttpTransfer implements Transfer {
         if (self?.attempt) writing++
         if (self?.attempt?.writeWaiting) held++
       }
-      return { id, streams, answered, refused, served }
+      const aliveAt = this.trafficOf(id).aliveAt
+      const stalled =
+        waiting > 0 &&
+        streams > 0 &&
+        answered >= streams &&
+        aliveAt > 0 &&
+        now - aliveAt >= NETWORK_STALL_MS
+      if (network.speedBytesPerSec > (this.peakSpeed.get(id) ?? 0)) {
+        this.peakSpeed.set(id, network.speedBytesPerSec)
+      }
+      if (streams > (this.peakStreamsByNetwork.get(id) ?? 0)) {
+        this.peakStreamsByNetwork.set(id, streams)
+      }
+      return {
+        id,
+        streams,
+        answered,
+        refused,
+        served,
+        bytesPerSec: network.speedBytesPerSec,
+        stalled
+      }
     })
     this.noteDisk(now, writing, held)
-    // A new stream takes a waiting block the moment it starts.
-    const waiting = this.runtime.blocks.filter((block) => block.status === 'pending').length
     const { reading, since } = this.disk
     return { now, networks, spareWork: waiting, disk: { reading, since } }
   }

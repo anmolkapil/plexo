@@ -298,6 +298,32 @@ test.describe('scheduler: racing a slow block', () => {
     expect(pick(s, 2, 'b')).toBe('hedge:0')
   })
 
+  test('a stalled holder on another NIC is raced sooner (cross-NIC handoff)', () => {
+    const stalled: AttemptView = {
+      kind: 'primary',
+      streamId: 0,
+      networkId: 'a',
+      startedAt: NOW - 3_000,
+      stalled: true
+    }
+    const s = state({
+      blocks: [block(0, 'downloading', 200), block(1, 'completed')],
+      streams: [
+        stream(0, 'a', 'downloading', 10),
+        stream(1, 'b', 'pending')
+      ],
+      attempts: [[0, [stalled]]]
+    })
+    // Normal hedgeAfterMs is 5s; stall hedge is 2.5s — at 3s a cross-NIC requester may take it.
+    expect(pick(s, 1, 'b', 800)).toBe('hedge:0')
+    // Same NIC still waits for the full hedge window when another NIC is free.
+    const same = state({
+      ...s,
+      streams: [stream(0, 'a', 'downloading', 10), stream(1, 'a', 'pending'), stream(2, 'b', 'pending')]
+    })
+    expect(pick(same, 1, 'a', 800)).toBeUndefined()
+  })
+
   test('…unless that other network would not take it, or none is free', () => {
     const streams = [
       stream(0, 'a', 'downloading', 0),

@@ -6,6 +6,8 @@ import {
   DISK_STALLED_MS,
   DiskWatch,
   RECOVER_MS,
+  TRIAL_GAIN,
+  WARM_STREAMS_PER_NETWORK,
   type Action,
   type NetworkSnapshot
 } from '../src/main/download/concurrency'
@@ -368,6 +370,95 @@ test.describe('disk watch', () => {
     watch.sample(2_000, 8, 4)
     expect(watch.reading).toBe('keeping-up')
     expect(watch.lasted('behind', 2_000)).toBe(0)
+  })
+})
+
+test.describe('speed-aware growth (LaneControl-style)', () => {
+  test('without bytesPerSec, growth still doubles past warm', () => {
+    const controller = new ConcurrencyController(MAX)
+    expect(
+      controller.tick({
+        now: 0,
+        networks: [network('a', WARM_STREAMS_PER_NETWORK)],
+        spareWork: 1000
+      })
+    ).toEqual([{ kind: 'add', networkId: 'a', count: WARM_STREAMS_PER_NETWORK }])
+  })
+
+  test('with bytesPerSec past warm, adds one trial and keeps it only if speed rose', () => {
+    const controller = new ConcurrencyController(MAX)
+    const base = 40 * 1024 * 1024
+    expect(
+      controller.tick({
+        now: 0,
+        networks: [network('a', WARM_STREAMS_PER_NETWORK, { bytesPerSec: base })],
+        spareWork: 1000
+      })
+    ).toEqual([{ kind: 'add', networkId: 'a', count: 1 }])
+    // Trial evaluation: speed rose → keep (no retire), then cooldown before another trial.
+    expect(
+      controller.tick({
+        now: 1,
+        networks: [
+          network('a', WARM_STREAMS_PER_NETWORK + 1, {
+            bytesPerSec: base * (1 + TRIAL_GAIN + 0.01)
+          })
+        ],
+        spareWork: 1000
+      })
+    ).toEqual([])
+  })
+
+  test('a trial that did not raise speed is retired', () => {
+    const controller = new ConcurrencyController(MAX)
+    const base = 40 * 1024 * 1024
+    controller.tick({
+      now: 0,
+      networks: [network('a', WARM_STREAMS_PER_NETWORK, { bytesPerSec: base })],
+      spareWork: 1000
+    })
+    expect(
+      controller.tick({
+        now: 1,
+        networks: [
+          network('a', WARM_STREAMS_PER_NETWORK + 1, { bytesPerSec: base * (1 + TRIAL_GAIN / 2) })
+        ],
+        spareWork: 1000
+      })
+    ).toEqual([{ kind: 'retire', networkId: 'a', count: 1 }])
+  })
+
+  test('a stalled network may hold one standby stream above the ceiling', () => {
+    let share = 8
+    const controller = new ConcurrencyController(MAX, true, () => share)
+    // At the share ceiling with work waiting and stalled: one spare.
+    expect(
+      controller.tick({
+        now: 0,
+        networks: [network('a', 8, { stalled: true, bytesPerSec: 1 })],
+        spareWork: 10
+      })
+    ).toEqual([{ kind: 'add', networkId: 'a', count: 1 }])
+    // Not stalled any more: the spare retires.
+    expect(
+      controller.tick({
+        now: 1,
+        networks: [network('a', 9, { stalled: false, bytesPerSec: 1 })],
+        spareWork: 10
+      })
+    ).toEqual([{ kind: 'retire', networkId: 'a', count: 1 }])
+  })
+
+  test('prefer() raises the warm target from PathMemory', () => {
+    const controller = new ConcurrencyController(MAX)
+    controller.prefer('a', 12, 50 * 1024 * 1024)
+    expect(
+      controller.tick({
+        now: 0,
+        networks: [network('a', 8, { bytesPerSec: 40 * 1024 * 1024 })],
+        spareWork: 1000
+      })
+    ).toEqual([{ kind: 'add', networkId: 'a', count: 4 }])
   })
 })
 

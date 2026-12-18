@@ -189,11 +189,10 @@ test('trashing finished torrent files preserves unrelated files in the torrent f
     await plexo.page
       .getByRole('checkbox', { name: `Select ${completed.fileName}`, exact: true })
       .check()
-    const trashName = process.platform === 'win32' ? 'Recycle Bin' : 'Trash'
-    await chooseMore(plexo.page, `Move file to ${trashName}`)
+    await chooseMore(plexo.page, 'Recycle')
     await plexo.page
       .getByRole('alertdialog')
-      .getByRole('button', { name: 'Delete file', exact: true })
+      .getByRole('button', { name: 'Recycle', exact: true })
       .click()
     await expect(plexo.page.getByText('No downloads yet', { exact: true })).toBeVisible()
     expect(await readFile(join(completed.destinationPath, 'personal.txt'), 'utf8')).toBe('keep me')
@@ -266,12 +265,14 @@ test('a removal that fails for one download still removes the rest, and asks aga
   const page = plexo.page
   await page.getByRole('checkbox', { name: 'Select goes.bin', exact: true }).check()
   await page.getByRole('checkbox', { name: 'Select stays.bin', exact: true }).check()
-  await page.getByRole('button', { name: /^Move to (Trash|Recycle Bin) \(2\)$/ }).click()
+  await page.getByRole('button', { name: 'Recycle (2)', exact: true }).click()
   const dialog = page.getByRole('alertdialog')
-  await dialog.getByRole('button', { name: 'Delete files', exact: true }).click()
+  await dialog.getByRole('button', { name: 'Recycle', exact: true }).click()
 
   await expect(dialog.getByRole('alert')).toContainText('1 of 2 couldn’t be removed')
-  await expect(dialog.getByRole('heading', { name: 'Delete file?' })).toBeVisible()
+  await expect(
+    dialog.getByRole('heading', { name: /^Move to (Trash|Recycle Bin)\?$/ })
+  ).toBeVisible()
   await expect(page.getByRole('checkbox', { name: 'Select goes.bin' })).toHaveCount(0)
   expect(existsSync(join(trashed, 'goes.bin'))).toBe(true)
 })
