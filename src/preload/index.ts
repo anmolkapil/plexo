@@ -1,6 +1,7 @@
 import { hookupIpc } from '@sentry/electron/preload-namespaced'
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
 import { IpcChannels } from '../shared/ipc-channels'
+import type { LinkAnalysisOptions } from '../shared/linkAnalysis'
 import type { IpcContract } from '../shared/ipc-contract'
 import type {
   AppSettings,
@@ -38,6 +39,7 @@ const plexoApi = {
   openNetworkSettings: () => invoke('openNetworkSettings'),
   updateSettings: (patch: AppSettings) => invoke('updateSettings', patch),
   probeUrl: (url: string) => invoke('probeUrl', url),
+  analyzeLink: (url: string, options?: LinkAnalysisOptions) => invoke('analyzeLink', url, options),
   chooseDestinationFolder: (defaultPath: string) => invoke('chooseDestinationFolder', defaultPath),
   chooseDownloadFile: () => invoke('chooseDownloadFile'),
   /** Where a file dropped on the window is on disk ('' for one that isn't a file). */

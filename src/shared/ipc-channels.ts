@@ -3,6 +3,7 @@ export const IpcChannels = {
   deviceBindingSupported: 'network:device-binding-supported',
   openNetworkSettings: 'network:open-settings',
   probeUrl: 'download:probe',
+  analyzeLink: 'link:analyze',
   getInitialState: 'app:get-initial-state',
   updateSettings: 'app:update-settings',
   chooseDestinationFolder: 'dialog:choose-destination-folder',

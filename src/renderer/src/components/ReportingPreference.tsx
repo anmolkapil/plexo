@@ -80,6 +80,39 @@ async function saveChoice(choice: boolean): Promise<void> {
   useAppStore.setState({ v1ErrorReporting: choice })
 }
 
+function LinkSafetyPreferences(): React.JSX.Element {
+  const linkSafetyEnabled = useAppStore((s) => s.linkSafetyEnabled)
+  const linkOnlineIntel = useAppStore((s) => s.linkOnlineIntel)
+  const setLinkSafetyEnabled = useAppStore((s) => s.setLinkSafetyEnabled)
+  const setLinkOnlineIntel = useAppStore((s) => s.setLinkOnlineIntel)
+
+  return (
+    <section className="grid gap-3 border-t border-border pt-3">
+      <label className="flex items-center justify-between gap-3 font-medium">
+        Check links before downloading
+        <Switch checked={linkSafetyEnabled} onCheckedChange={setLinkSafetyEnabled} />
+      </label>
+      <p className="text-sm text-muted-foreground">
+        Checks links offline for deceptive filenames, unsafe schemes, and impersonated domains using
+        headers Plexo already receives when checking the download.
+      </p>
+
+      <label className="flex items-center justify-between gap-3 font-medium">
+        Online domain &amp; DNS checks
+        <Switch
+          checked={linkSafetyEnabled && linkOnlineIntel}
+          disabled={!linkSafetyEnabled}
+          onCheckedChange={setLinkOnlineIntel}
+        />
+      </label>
+      <p className="text-sm text-muted-foreground">
+        Opt-in: queries DNS records (NS, MX, TXT, DMARC, PTR) and sends domain names to rdap.org to
+        check domain age. Off by default so links never leave this computer automatically.
+      </p>
+    </section>
+  )
+}
+
 export function PrivacyPage(): React.JSX.Element {
   const checked = useAppStore((s) => s.v1ErrorReporting === true)
   const [saving, setSaving] = useState(false)
@@ -104,6 +137,7 @@ export function PrivacyPage(): React.JSX.Element {
         change={(choice) => void change(choice)}
       />
       {error && <p role="alert">Couldn’t save this preference. Try again.</p>}
+      <LinkSafetyPreferences />
     </div>
   )
 }

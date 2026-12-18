@@ -1,3 +1,4 @@
+import type { LinkAnalysisOptions, LinkAnalysisResult } from './linkAnalysis'
 import type {
   AppSettings,
   DownloadUpdate,
@@ -27,6 +28,10 @@ export interface IpcContract {
   openNetworkSettings: { args: []; result: void }
   updateSettings: { args: [patch: AppSettings]; result: void }
   probeUrl: { args: [url: string]; result: ProbeResult }
+  analyzeLink: {
+    args: [url: string, options?: LinkAnalysisOptions]
+    result: LinkAnalysisResult
+  }
   chooseDestinationFolder: { args: [defaultPath: string]; result: string | null }
   /** A .torrent or .nzb file to download from, picked in the OS's dialog. */
   chooseDownloadFile: { args: []; result: string | null }
