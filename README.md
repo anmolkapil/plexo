@@ -84,10 +84,12 @@ https://github.com/user-attachments/assets/e57728f4-fb63-441f-839c-174eef954b17
 If your problem isn't covered here, [open an issue](https://github.com/anmolkapil/plexo/issues).
 
 <details>
-<summary><strong>Windows says "Windows protected your PC"</strong></summary>
+<summary><strong>Windows warns about the installer or blocks plexo.exe</strong></summary>
 <br>
 
-The installer isn't code-signed yet. Click **More info**, then **Run anyway**.
+The Windows installer isn't code-signed yet. If SmartScreen says **Windows protected your PC**, choose **More info** to check the file and publisher. Only download Plexo from the [official releases](https://github.com/anmolkapil/plexo/releases).
+
+If **Smart App Control** blocks `plexo.exe`, there is no **Run anyway** option for that app. Keep protection enabled and follow [#349](https://github.com/anmolkapil/plexo/issues/349) for signing updates. Don't run scripts from issue comments to get around the block. See [Microsoft's Smart App Control FAQ](https://support.microsoft.com/en-gb/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions).
 
 </details>
 
