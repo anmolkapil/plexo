@@ -501,22 +501,25 @@
     content.replaceChildren(renderInstallGuideBody(asset.os))
     dialog.showModal()
   }
-  dialog.querySelector('.dialog-close').addEventListener('click', () => dialog.close())
+  for (const modal of document.querySelectorAll('dialog')) {
+    modal.querySelector('.dialog-close').addEventListener('click', () => modal.close())
+    modal.addEventListener('click', (event) => {
+      if (event.target === modal) {
+        const bounds = modal.getBoundingClientRect()
+        if (
+          event.clientX < bounds.left ||
+          event.clientX > bounds.right ||
+          event.clientY < bounds.top ||
+          event.clientY > bounds.bottom
+        )
+          modal.close()
+      }
+    })
+  }
   dialog.addEventListener('close', () => {
     if (lastDownload) downloadToast.hidden = false
   })
-  dialog.addEventListener('click', (event) => {
-    if (event.target === dialog) {
-      const bounds = dialog.getBoundingClientRect()
-      if (
-        event.clientX < bounds.left ||
-        event.clientX > bounds.right ||
-        event.clientY < bounds.top ||
-        event.clientY > bounds.bottom
-      )
-        dialog.close()
-    }
-  })
+  $('sponsor-open').addEventListener('click', () => $('sponsor-dialog').showModal())
   $('download-other-builds').addEventListener('click', () => dialog.close())
   $('download-help-reopen').addEventListener('click', () => {
     if (lastDownload) showDownloadHelp(lastDownload.asset, lastDownload.href)

@@ -58,6 +58,8 @@ type Draft = Pick<
   | 'networkPreferences'
   | 'downloadSchedule'
   | 'defaultDestinationDir'
+  | 'openAtLogin'
+  | 'startMinimized'
   | 'language'
 >
 
@@ -269,7 +271,15 @@ function GeneralPage({
       disposed = true
     }
   }, [draft.defaultDestinationDir])
-  const { speedLimit, slowMode, slowModeSpeed, downloadsAtOnce, language } = draft
+  const {
+    speedLimit,
+    slowMode,
+    slowModeSpeed,
+    downloadsAtOnce,
+    openAtLogin,
+    startMinimized,
+    language
+  } = draft
   const selectedLocale =
     AVAILABLE_LOCALES.find((locale) => locale.code === language) ?? AVAILABLE_LOCALES[0]
   const [confirmReset, setConfirmReset] = useState(false)
@@ -397,6 +407,37 @@ function GeneralPage({
         schedule={draft.downloadSchedule ?? DEFAULT_DOWNLOAD_SCHEDULE}
         onChange={(downloadSchedule) => change({ downloadSchedule })}
       />
+      <section className={sectionClass}>
+        <div className="flex items-center justify-between gap-4">
+          <div className="flex flex-col gap-1">
+            <h4 className={headingClass}>Launch on startup</h4>
+            <p className={hintClass}>Automatically start Plexo when your computer turns on.</p>
+          </div>
+          <Switch
+            checked={openAtLogin}
+            onCheckedChange={(openAtLogin) => change({ openAtLogin })}
+            aria-label="Launch on startup"
+          />
+        </div>
+      </section>
+
+      <section className={sectionClass}>
+        <div className="flex items-center justify-between gap-4">
+          <div className={openAtLogin ? 'flex flex-col gap-1' : 'flex flex-col gap-1 opacity-60'}>
+            <h4 className={headingClass}>Start minimized</h4>
+            <p className={hintClass}>
+              When launched at startup, open Plexo in the system tray without showing the main
+              window.
+            </p>
+          </div>
+          <Switch
+            checked={openAtLogin && startMinimized}
+            disabled={!openAtLogin}
+            onCheckedChange={(startMinimized) => change({ startMinimized })}
+            aria-label="Start minimized"
+          />
+        </div>
+      </section>
       <section className={sectionClass}>
         <h4 className={headingClass}>{t('settings.language.title')}</h4>
         <p className={hintClass}>{t('settings.language.hint')}</p>
@@ -915,6 +956,8 @@ function LimitsEditor({
       networkPreferences,
       downloadSchedule,
       defaultDestinationDir,
+      openAtLogin,
+      startMinimized,
       language
     } = useAppStore.getState()
     return {
@@ -925,6 +968,8 @@ function LimitsEditor({
       networkPreferences,
       downloadSchedule,
       defaultDestinationDir,
+      openAtLogin,
+      startMinimized,
       language
     }
   })
@@ -968,6 +1013,8 @@ function LimitsEditor({
       patch.defaultDestinationDir = draft.defaultDestinationDir
       patch.destinationDir = draft.defaultDestinationDir ?? store.downloadsDir
     }
+    if (draft.openAtLogin !== store.openAtLogin) patch.openAtLogin = draft.openAtLogin
+    if (draft.startMinimized !== store.startMinimized) patch.startMinimized = draft.startMinimized
     if (draft.language !== store.language) patch.language = draft.language
     for (const [id, preference] of Object.entries(draft.networkPreferences)) {
       if (preference !== store.networkPreferences[id]) {

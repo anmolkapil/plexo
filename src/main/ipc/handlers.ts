@@ -46,6 +46,7 @@ import {
   networkPreferencesForWindow,
   saveSettings
 } from '../settings'
+import { autostart } from '../autostart'
 import { changeMainLanguage } from '../i18n'
 import {
   checkForUpdates,
@@ -161,7 +162,15 @@ export function registerIpcHandlers(
     const choice = patch?.v1ErrorReporting
     const revision = typeof choice === 'boolean' ? ++privacyRevision : undefined
     if (choice === false) void setReporting(false)
-    await saveSettings(patch)
+    await saveSettings(patch, (next, previous) =>
+      autostart.prepare(
+        {
+          ...(patch?.openAtLogin !== undefined && { openAtLogin: next.openAtLogin }),
+          ...(patch?.startMinimized !== undefined && { startMinimized: next.startMinimized })
+        },
+        previous
+      )
+    )
     // Language is a dialog draft: failed saves must leave main and renderer unchanged.
     if (isLocaleCode(patch?.language)) {
       await changeMainLanguage(patch.language)
@@ -170,7 +179,8 @@ export function registerIpcHandlers(
     if (revision === privacyRevision && choice === true) await setReporting(true)
     if (revision !== undefined && Object.keys(patch).length === 1) return
     // Read back rather than taken from the patch: what was saved is what passed the checks.
-    await manager.applySettings(await loadSettings())
+    const applied = await loadSettings()
+    await manager.applySettings(applied)
   })
 
   // Answered via sendSync from the preload, which blocks the page until returnValue is set — so a
@@ -208,7 +218,8 @@ export function registerIpcHandlers(
         language: await loadLanguage(),
         destinationDir: destinationExists ? effectiveDir : undefined,
         defaultDestinationDir: settings.defaultDestinationDir,
-        ...(!canSealPasswords() && { noKeychain: true })
+        ...(!canSealPasswords() && { noKeychain: true }),
+        ...autostart.state(settings)
       } satisfies InitialState
     } catch (error) {
       console.error('[plexo] failed to read initial state', error)

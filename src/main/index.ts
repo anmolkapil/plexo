@@ -13,7 +13,8 @@ import { join } from 'path'
 import icon from '../../resources/icon-dark.png?asset'
 import { registerIpcHandlers } from './ipc/handlers'
 import { keepsRunningForBrowser, startBridge } from './browserBridge'
-import { acceptedLink, bringForward, linkFromArgs, offerLink } from './openLinks'
+import { acceptedLink, bringForward, linkFromArgs, offerLink, pendingLinks } from './openLinks'
+import { autostart } from './autostart'
 import {
   loadLanguage,
   loadSettings,
@@ -24,6 +25,7 @@ import {
 import { initMainI18n, tMain } from './i18n'
 import { refreshUpdateMenus, startUpdater } from './updater'
 import { testKnobs } from './testKnobs'
+import type { AppSettings } from '../shared/types'
 import type { DownloadManager } from './download/downloadManager'
 
 import { observeExit, reportFailure, setReporting } from './reporting'
@@ -119,7 +121,15 @@ function titleBarOverlay(): Electron.TitleBarOverlayOptions {
   }
 }
 
-function createWindow(): void {
+function shouldStartMinimized(settings: AppSettings): boolean {
+  return autostart.shouldStartMinimized(
+    settings,
+    process.argv,
+    Boolean(linkFromArgs(process.argv) || pendingLinks().length)
+  )
+}
+
+function createWindow(startMinimized = false): void {
   mainWindow = new BrowserWindow({
     width: 760,
     height: 640,
@@ -153,6 +163,10 @@ function createWindow(): void {
   )
 
   mainWindow.on('ready-to-show', () => {
+    if (startMinimized && pendingLinks().length === 0) {
+      ensureTray()
+      return
+    }
     if (!testKnobs.hideWindow) mainWindow?.show()
   })
 
@@ -274,9 +288,12 @@ app.whenReady().then(async () => {
     if (process.platform !== 'darwin') mainWindow?.setTitleBarOverlay(titleBarOverlay())
   })
 
-  createWindow()
+  const settings = await loadSettings()
+  autostart.syncOnStartup(settings)
+  const startMinimized = shouldStartMinimized(settings)
+  createWindow(startMinimized)
   if (testKnobs.hideWindow) app.dock?.hide()
-  startUpdater(() => mainWindow, (await loadSettings()).autoUpdate !== false)
+  startUpdater(() => mainWindow, settings.autoUpdate !== false)
 
   app.on('activate', function () {
     if (mainWindow && !mainWindow.isDestroyed()) {
