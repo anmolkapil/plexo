@@ -338,7 +338,10 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
   handle('cancelDownload', async (_event, id) => manager.cancel(id))
 
   handle('removeDownload', async (_event, id, options) =>
-    manager.remove(id, options?.trashFile === true)
+    manager.remove(id, {
+      trashFile: options?.trashFile === true,
+      deleteFile: options?.deleteFile === true
+    })
   )
 
   handle('usenetServer', async () => {

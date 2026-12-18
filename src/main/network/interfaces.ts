@@ -135,6 +135,17 @@ export async function listActiveInterfaces(): Promise<NetworkInterfaceInfo[]> {
 
   for (const [device, addresses] of Object.entries(all)) {
     if (!addresses) continue
+    const adapter = windowsAdapters.get(device)
+
+    // Internal VM switches and host-only links aren't independent download routes.
+    if (
+      process.platform === 'win32' &&
+      (/^vEthernet \((?:Default Switch|WSL(?: \(.+\))?)\)$/i.test(device) ||
+        /^VirtualBox Host-Only\b/i.test(adapter?.InterfaceDescription ?? ''))
+    ) {
+      continue
+    }
+
     const usable: NetworkAddress[] = addresses
       .filter(
         (addr) =>
@@ -160,7 +171,6 @@ export async function listActiveInterfaces(): Promise<NetworkInterfaceInfo[]> {
     }
 
     const hardwareName = hardwarePorts.get(device)
-    const adapter = windowsAdapters.get(device)
     const linuxAdapter = linuxAdapters.get(device)
 
     let kind =

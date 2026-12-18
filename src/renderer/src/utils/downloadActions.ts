@@ -20,6 +20,7 @@ export type ActionId =
   | 'copy'
   | 'cancel'
   | 'remove'
+  | 'delete'
   | 'trash'
   | 'trackers'
 
@@ -77,6 +78,7 @@ const appliesTo: Record<ActionId, (item: DownloadItem) => boolean> = {
   copy: (item) => /^(https?:|magnet:)/i.test(item.url),
   cancel: isCancellable,
   remove: (item) => isDone(item) || isFailed(item),
+  delete: isTrashable,
   trash: isTrashable,
   trackers: (item) => !isFinished(item) && item.kind === 'torrent'
 }
@@ -111,7 +113,7 @@ export const ACTION_GROUPS: readonly (readonly ActionId[])[] = [
     'trackers'
   ],
   ['copy'],
-  ['cancel', 'remove', 'trash']
+  ['cancel', 'remove', 'delete', 'trash']
 ]
 
 export interface AvailableAction {
@@ -136,7 +138,7 @@ export function availableActions(items: DownloadItem[]): AvailableAction[][] {
  * More. What's needed most is the next step (pause, resume, retry, fix, start over, open), then
  * getting rid of it: a download in progress is cancelled, a finished one is shown, then removed.
  * That gives each state two sensible buttons: Pause and Cancel; Resume and Cancel; Retry and
- * Remove; Open and Show in Finder; and for several finished, Remove and Move to Trash. */
+ * Remove; Open and Show in Finder; and for several finished, Remove and Recycle. */
 export const TOOLBAR_PRIORITY: readonly ActionId[] = [
   'pause',
   'resume',
@@ -151,6 +153,7 @@ export const TOOLBAR_PRIORITY: readonly ActionId[] = [
   'reveal',
   'remove',
   'trash',
+  'delete',
   'copy',
   'refreshLink'
 ]
@@ -185,8 +188,8 @@ export function rowAction(item: DownloadItem): ActionId | null {
 }
 
 /** The ways out of a download from its own screen, in the order the menu has them: Cancel while
- * it's unfinished; Remove from the list, and moving its file to the Trash, after. */
-export const MANAGE_ACTIONS: readonly ActionId[] = ['cancel', 'remove', 'trash']
+ * it's unfinished; Remove from the list, Delete the file, and Recycle it, after. */
+export const MANAGE_ACTIONS: readonly ActionId[] = ['cancel', 'remove', 'delete', 'trash']
 
 export function manageActions(item: DownloadItem): ActionId[] {
   return MANAGE_ACTIONS.filter((id) => appliesTo[id](item))

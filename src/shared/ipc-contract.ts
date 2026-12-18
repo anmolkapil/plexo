@@ -71,8 +71,11 @@ export interface IpcContract {
   setDownloadNetwork: { args: [id: string, networkId: string, enabled: boolean]; result: void }
   cancelDownload: { args: [id: string]; result: void }
   /** Removes a download, cancelling one under way. A finished one's file stays, unless
-   * `trashFile`: then it goes to the Trash. */
-  removeDownload: { args: [id: string, options?: { trashFile?: boolean }]; result: void }
+   * `trashFile` (to the Trash) or `deleteFile` (permanently). */
+  removeDownload: {
+    args: [id: string, options?: { trashFile?: boolean; deleteFile?: boolean }]
+    result: void
+  }
   updateState: { args: []; result: UpdateState }
   /** Downloads the update found while automatic updates are off. */
   downloadUpdate: { args: []; result: void }
