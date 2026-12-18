@@ -1108,9 +1108,9 @@ export class HttpTransfer implements Transfer {
         return 'continue'
       }
       if (verdict === 'different') {
-        // Every other worker would hit the same new version, so stop them all now rather than
-        // let each burn through its retries first. What's on disk is of the old version: no use.
-        this.host.failDownload(message, true, error)
+        // Stop all workers. A contradictory size can come from a temporary response;
+        // keep the original bytes so the download can resume when its source returns.
+        this.host.failDownload(message, error.check.kind !== 'size', error)
         return this.finishStopped(chunk, self, attempt)
       }
       // 'unknown' — nothing to compare yet, or the check itself failed: retry like any other

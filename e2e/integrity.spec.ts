@@ -198,6 +198,7 @@ test.describe('the file changes on the server mid-download @smoke', () => {
         lastModified: change.lastModified ? 'Wed, 01 Jan 2025 00:00:00 GMT' : null
       })
       const reached = origin.hold(3 * BLOCK + 100)
+      const original = origin.content
       await plexo.start(origin.url(), origin.sha256, { connections: 2 })
       await reached
       mutate({ origin, ...change })
@@ -207,6 +208,14 @@ test.describe('the file changes on the server mid-download @smoke', () => {
       const state = await plexo.waitForStatus(['completed', 'error'])
       expect(state.status).toBe('error')
       expect(state.error).toMatch(/changed during the download/)
+      if (change.size !== undefined) {
+        expect(state.resumable).toBe(true)
+        expect(state.bytesDownloaded).toBeGreaterThan(0)
+        origin.setContent(original, null)
+        await plexo.api.resumeDownload(state.id)
+        await plexo.waitForHttpStatus('completed')
+        // The fixture also checks the published file against the original SHA-256.
+      }
     })
   }
 })
