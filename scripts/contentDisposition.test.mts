@@ -28,7 +28,7 @@ test('an undecodable filename* falls back to a usable filename=', () => {
 })
 
 test('an undecodable filename* with no filename= falls back to the raw value', () => {
-  const d = 'attachment; filename*=UTF-8\'\'caf%E9.pdf'
+  const d = "attachment; filename*=UTF-8''caf%E9.pdf"
   assert.equal(parseContentDispositionFilename(d), 'caf%E9.pdf')
 })
 
