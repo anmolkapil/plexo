@@ -99,6 +99,7 @@ export function parseContentDispositionFilename(disposition: string): string | n
   // format: filename*=charset'language'encoded-value
   const extended = parameters.get('filename*')
   const extMatch = extended ? extendedPattern.exec(extended.raw) : null
+  let rawExtended: string | null = null
   if (extMatch?.[2]) {
     // RFC 5987 requires both UTF-8 and ISO-8859-1. decodeURIComponent only reads UTF-8, so a
     // Latin-1 byte like %A3 (?) would throw and leave the raw escapes as the name.
@@ -110,7 +111,8 @@ export function parseContentDispositionFilename(disposition: string): string | n
     try {
       return decodeURIComponent(extMatch[2])
     } catch {
-      return extMatch[2]
+      // Undecodable: let a usable filename= win; keep the raw value as a last resort.
+      rawExtended = extMatch[2]
     }
   }
 
@@ -143,5 +145,5 @@ export function parseContentDispositionFilename(disposition: string): string | n
     return decodeRfc2047Filename(decoded)
   }
 
-  return null
+  return rawExtended
 }
