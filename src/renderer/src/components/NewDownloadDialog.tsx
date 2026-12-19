@@ -656,7 +656,7 @@ function NewDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element 
             Change
           </Button>
         </div>
-        {ready?.kind === 'http' && (
+        {(!ready || ready.kind === 'http') && (
           <label className="flex items-center gap-2 text-[12.5px] text-muted-foreground">
             <input
               type="checkbox"

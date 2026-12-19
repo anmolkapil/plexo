@@ -183,7 +183,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
   // Main has already checked this folder exists. Never fall back to the raw pinned setting here:
   // it may point to a removed drive, while destinationDir has safely fallen back to Downloads.
   destinationDir: initial.destinationDir ?? initial.downloadsDir,
-  categorizeDownloads: initial.categorizeDownloads ?? true,
+  // Opt-in: a destination saved before this setting existed must not start landing in subfolders.
+  categorizeDownloads: initial.categorizeDownloads ?? false,
 
   loadInterfaces: async () => {
     // A re-scan keeps showing the last result rather than flashing back to 'loading'.

@@ -580,7 +580,7 @@ export interface AppSettings {
   /** Pinned default destination folder. When set, new downloads start here rather than
    * remembering one-off folder changes. */
   defaultDestinationDir?: string
-  /** Automatically place direct downloads in folders by file type (default: on). */
+  /** Place direct downloads in folders by file type (default: off; opt-in). */
   categorizeDownloads?: boolean
   /** User customizations (name/color) per network interface id. */
   networkPreferences?: NetworkPreferences
