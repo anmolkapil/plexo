@@ -114,6 +114,7 @@ declare module 'fs-chunk-store' {
     /** By piece: the stretches of the torrent's files it covers. */
     chunkMap: { file: { path: string } }[][]
     put(index: number, buf: Uint8Array, cb?: (error?: Error | null) => void): void
+    close(cb?: (error?: Error | null) => void): void
   }
 }
 

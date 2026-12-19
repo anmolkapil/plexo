@@ -1,0 +1,35 @@
+diff --git a/node_modules/fs-chunk-store/index.js b/node_modules/fs-chunk-store/index.js
+index 872e54e..cd0d212 100644
+--- a/node_modules/fs-chunk-store/index.js
++++ b/node_modules/fs-chunk-store/index.js
+@@ -11,6 +11,14 @@ import getFileRegex from 'filename-reserved-regex'
+ 
+ const RESERVED_FILENAME_REGEX = getFileRegex()
+ 
++function isDirectory (path) {
++  try {
++    return statSync(path).isDirectory()
++  } catch {
++    return false
++  }
++}
++
+ let TMP
+ try {
+   TMP = statSync('/tmp') && '/tmp'
+@@ -69,8 +77,13 @@ export default class Storage {
+     this.files.forEach(file => {
+       file.open = thunky(cb => {
+         if (this.closed) return cb(new Error('Storage is closed'))
+-        mkdir(dirname(file.path), { recursive: true }, err => {
+-          if (err) return cb(err)
++        const directory = dirname(file.path)
++        mkdir(directory, { recursive: true }, err => {
++          // Windows refuses to mkdir a drive root (EPERM) even though it is there: a file saved
++          // straight to D:\ needs no folder made for it.
++          if (err && !(process.platform === 'win32' && err.code === 'EPERM' && isDirectory(directory))) {
++            return cb(err)
++          }
+           if (this.closed) return cb(new Error('Storage is closed'))
+           cb(null, new RAF(file.path))
+         })
