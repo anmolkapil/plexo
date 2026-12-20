@@ -48,7 +48,10 @@ export class RemoteChangedError extends Error {
     readonly seen: FileVersion
   ) {
     super(
-      `The file on the server changed during the download (${check.detail}). Start the download over.`
+      `The file on the server changed during the download (${check.detail}). ` +
+        (check.kind === 'size'
+          ? 'Retry when the original file is available, or fix the link.'
+          : 'Start the download over.')
     )
   }
 }
