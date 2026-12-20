@@ -346,7 +346,9 @@ test.describe('UI journeys @smoke', () => {
 
     link = await plexo.newDownload()
     await link.fill(origin.url())
-    // No folder picked this time, so the redownload lands in the category folder (.bin → Programs).
+    // No folder picked this time; with organizing turned on, the redownload lands in the
+    // category folder (.bin → Programs).
+    await page.getByRole('checkbox', { name: /Organize direct downloads/ }).check()
     await plexo.expectNextDownload(origin.sha256, join(dirs.dest, 'Plexo', 'Programs'))
     await page.getByRole('button', { name: 'Download' }).click({ timeout: 5000 })
     await plexo.waitForStatus('completed')

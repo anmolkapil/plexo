@@ -19,6 +19,7 @@ import { useNetworkUsage } from '../hooks/useNetworks'
 import { useNetworkVisuals } from '../hooks/useNetworkVisuals'
 import { useDownloadSchedule } from '../hooks/useDownloadSchedule'
 import { extractImportLinks } from '../utils/importLinks'
+import { runBounded } from '../utils/boundedQueue'
 import { useAppStore } from '../store/useAppStore'
 import {
   acceptedLink,
@@ -44,6 +45,10 @@ type ProbeState =
   | { status: 'error'; message: string }
 
 const PROBE_DEBOUNCE_MS = 600
+
+/** How many of a batch's links are checked at once: a handful of concurrent requests, not one
+ * per link. */
+const PROBE_CONCURRENCY = 4
 
 type StreamsChoice = 'auto' | number
 /** Streams per network the user can pick instead of Auto. */
@@ -419,38 +424,36 @@ function BatchDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Elemen
   // For this batch only: the next one starts on Auto again.
   const [streamsChoice, setStreamsChoice] = useState<StreamsChoice>('auto')
 
-  // Every link checked in parallel: a batch is a handful of links, and each check is one request.
+  // Every link checked, a few at a time: each check is one request, and a pasted file can hold
+  // hundreds of links. Checking stops taking new links when the form closes; the requests already
+  // sent can't be recalled, so their answers are ignored. (React's dev double-mount briefly runs
+  // two of these at once; only the second one's answers are kept.)
   useEffect(() => {
     let stale = false
-    for (const url of urls) {
-      void window.plexo
-        .probeUrl(url)
-        .then((result) => {
+    void runBounded(
+      urls,
+      PROBE_CONCURRENCY,
+      async (url) => {
+        try {
+          const result = await window.plexo.probeUrl(url)
           if (stale) return
-          setItems((now) =>
-            now.map((item) =>
-              item.url === url
-                ? result.kind === 'http'
-                  ? { status: 'ready', url, result }
-                  : {
-                      status: 'error',
-                      url,
-                      message:
-                        'A torrent or Usenet link is added one at a time, as a single download.'
-                    }
-                : item
-            )
+          setItem(
+            url,
+            result.kind === 'http'
+              ? { status: 'ready', url, result }
+              : {
+                  status: 'error',
+                  url,
+                  message: 'A torrent or Usenet link is added one at a time, as a single download.'
+                }
           )
-        })
-        .catch((error: unknown) => {
+        } catch (error) {
           if (stale) return
-          setItems((now) =>
-            now.map((item) =>
-              item.url === url ? { status: 'error', url, message: describeError(error) } : item
-            )
-          )
-        })
-    }
+          setItem(url, { status: 'error', url, message: describeError(error) })
+        }
+      },
+      () => stale
+    )
     return () => {
       stale = true
     }

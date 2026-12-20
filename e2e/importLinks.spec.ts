@@ -80,6 +80,8 @@ test('a text file import becomes one batch whose links all start together', asyn
   await expect(list.getByRole('listitem')).toHaveCount(2)
   await expect(list).toContainText('installer.bin')
   await expect(list).toContainText('report.pdf')
+  // Organizing is opt-in, so the batch asks for it like a one-by-one download would.
+  await page.getByRole('checkbox', { name: /Organize direct downloads/ }).check()
   // The last link started is what the automatic checks verify; the first is checked by hand below.
   await plexo.expectNextDownload(document.sha256, join(dirs.dest, 'Plexo', 'Documents'))
   await page.getByRole('button', { name: 'Download all (2)' }).click()
@@ -135,6 +137,38 @@ test('a batch respects the downloads-at-once setting', async ({ plexo, serve, di
   await expect
     .poll(async () => (await plexo.all()).map((state) => state.status))
     .toEqual(['completed', 'completed'])
+})
+
+test('a large batch checks a few links at a time, and Cancel leaves the rest untouched', async ({
+  plexo,
+  serve
+}) => {
+  // Every request hangs without answering, so a check only ever ends by timing out: what limits
+  // how many links are asked about is the cap and closing the review, nothing else.
+  const origin = await serve({ size: 1024 })
+  origin.setRule(() => 'stallHeaders')
+  const page = plexo.page
+  await page.getByRole('button', { name: 'New download' }).first().click()
+  await page.getByRole('button', { name: 'Batch import' }).click()
+  await page
+    .locator('#batch-links')
+    .fill(Array.from({ length: 12 }, (_, i) => origin.url(`/file-${i}.bin`)).join('\n'))
+  await page.getByRole('button', { name: 'Add (12)' }).click()
+
+  // Four links are being checked at once; the other eight wait for a free checker.
+  await expect.poll(() => origin.log.length).toBe(4)
+  await page.waitForTimeout(500)
+  expect(origin.log).toHaveLength(4)
+
+  // Closing the review stops the queue. The four checks already in flight run out and are
+  // ignored — longer than a check's whole timeout passes — and no waiting link is ever asked
+  // about, let alone started. The click is dispatched rather than clicked: the app window is
+  // hidden for the test, so a real click waits seconds for stable frames, and Cancel must land
+  // while the first checks are still in flight.
+  await page.getByRole('button', { name: 'Cancel', exact: true }).dispatchEvent('click')
+  await page.waitForTimeout(3000)
+  expect(origin.log).toHaveLength(4)
+  expect(await plexo.api.listDownloads()).toHaveLength(0)
 })
 
 test('imports clipboard text as one batch for review, without starting anything', async ({
