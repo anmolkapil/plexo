@@ -276,6 +276,7 @@ function sanitizeSettings(parsed: unknown): AppSettings {
   }
   if (parsed.browserExtensionUsed === true) settings.browserExtensionUsed = true
   if (typeof parsed.openAtLogin === 'boolean') settings.openAtLogin = parsed.openAtLogin
+  if (typeof parsed.quitWhenIdle === 'boolean') settings.quitWhenIdle = parsed.quitWhenIdle
   if (typeof parsed.startMinimized === 'boolean') settings.startMinimized = parsed.startMinimized
   return settings
 }

@@ -598,6 +598,7 @@ export interface AppSettings {
   openAtLogin?: boolean
   /** Whether Plexo starts minimized to the system tray. */
   startMinimized?: boolean
+  quitWhenIdle?: boolean
 }
 
 /** bytes: MB/s. bits: Mbps, as internet plans and speed tests count them. */
@@ -633,6 +634,7 @@ export interface InitialState {
   noKeychain?: boolean
   openAtLogin?: boolean
   startMinimized?: boolean
+  quitWhenIdle?: boolean
 }
 
 interface StartDownloadRequestBase {

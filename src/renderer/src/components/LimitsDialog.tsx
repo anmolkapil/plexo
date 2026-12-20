@@ -60,6 +60,7 @@ type Draft = Pick<
   | 'defaultDestinationDir'
   | 'openAtLogin'
   | 'startMinimized'
+  | 'quitWhenIdle'
   | 'language'
 >
 
@@ -278,6 +279,7 @@ function GeneralPage({
     downloadsAtOnce,
     openAtLogin,
     startMinimized,
+    quitWhenIdle,
     language
   } = draft
   const selectedLocale =
@@ -438,6 +440,21 @@ function GeneralPage({
           />
         </div>
       </section>
+      {window.plexo.platform !== 'darwin' && (
+        <section className={sectionClass}>
+          <div className="flex items-center justify-between gap-4">
+            <div className="flex flex-col gap-1">
+              <h4 className={headingClass}>{t('settings.quitWhenIdle.title')}</h4>
+              <p className={hintClass}>{t('settings.quitWhenIdle.hint')}</p>
+            </div>
+            <Switch
+              checked={quitWhenIdle}
+              onCheckedChange={(quitWhenIdle) => change({ quitWhenIdle })}
+              aria-label={t('settings.quitWhenIdle.title')}
+            />
+          </div>
+        </section>
+      )}
       <section className={sectionClass}>
         <h4 className={headingClass}>{t('settings.language.title')}</h4>
         <p className={hintClass}>{t('settings.language.hint')}</p>
@@ -958,6 +975,7 @@ function LimitsEditor({
       defaultDestinationDir,
       openAtLogin,
       startMinimized,
+      quitWhenIdle,
       language
     } = useAppStore.getState()
     return {
@@ -970,6 +988,7 @@ function LimitsEditor({
       defaultDestinationDir,
       openAtLogin,
       startMinimized,
+      quitWhenIdle,
       language
     }
   })
@@ -1015,6 +1034,7 @@ function LimitsEditor({
     }
     if (draft.openAtLogin !== store.openAtLogin) patch.openAtLogin = draft.openAtLogin
     if (draft.startMinimized !== store.startMinimized) patch.startMinimized = draft.startMinimized
+    if (draft.quitWhenIdle !== store.quitWhenIdle) patch.quitWhenIdle = draft.quitWhenIdle
     if (draft.language !== store.language) patch.language = draft.language
     for (const [id, preference] of Object.entries(draft.networkPreferences)) {
       if (preference !== store.networkPreferences[id]) {

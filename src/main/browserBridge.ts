@@ -36,16 +36,23 @@ let host: BridgeHost | null = null
 let listeningOn: number | null = null
 const handoffs = new Map<string, Offer>()
 let extensionUsed = false
+let quitWhenIdle = false
 
-/** Once an extension has connected, closing the window keeps Plexo in the tray, where the
+export function setQuitWhenIdle(enabled: boolean): void {
+  quitWhenIdle = enabled
+}
+
+/** By default, once an extension has connected, closing the window keeps Plexo in the tray, where the
  * browser can still reach it. */
 export function keepsRunningForBrowser(): boolean {
-  return listeningOn !== null && extensionUsed
+  return !quitWhenIdle && listeningOn !== null && extensionUsed
 }
 
 export async function startBridge(bridgeHost: BridgeHost): Promise<void> {
   host = bridgeHost
-  extensionUsed = (await loadSettings()).browserExtensionUsed === true
+  const settings = await loadSettings()
+  extensionUsed = settings.browserExtensionUsed === true
+  setQuitWhenIdle(settings.quitWhenIdle === true)
   for (const port of BRIDGE_PORTS) {
     const server = createServer((req, res) => {
       void handle(req, res, port).catch((error) => {
