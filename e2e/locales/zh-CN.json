@@ -1,0 +1,8 @@
+{
+  "_meta": { "name": "简体中文 (test)" },
+  "settings": { "language": { "title": "语言 (test)" } },
+  "updates": {
+    "check": "检查更新 (test)",
+    "upToDateTitle": "已是最新版本 (test)"
+  }
+}

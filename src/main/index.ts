@@ -13,15 +13,19 @@ import { join } from 'path'
 import icon from '../../resources/icon-dark.png?asset'
 import { registerIpcHandlers } from './ipc/handlers'
 import { keepsRunningForBrowser, startBridge } from './browserBridge'
-import { acceptedLink, bringForward, linkFromArgs, offerLink } from './openLinks'
+import { acceptedLink, bringForward, linkFromArgs, offerLink, pendingLinks } from './openLinks'
+import { autostart } from './autostart'
 import {
+  loadLanguage,
   loadSettings,
   loadThemeSource,
   migrateLegacyNetworkPreferences,
   sealProxyPasswords
 } from './settings'
-import { startUpdater } from './updater'
+import { initMainI18n, tMain } from './i18n'
+import { refreshUpdateMenus, startUpdater } from './updater'
 import { testKnobs } from './testKnobs'
+import type { AppSettings } from '../shared/types'
 import type { DownloadManager } from './download/downloadManager'
 
 import { observeExit, reportFailure, setReporting } from './reporting'
@@ -45,25 +49,31 @@ let tray: Tray | null = null
 let isQuitting = false
 let hasShownTrayNotification = false
 
+function buildTrayMenu(): Menu {
+  return Menu.buildFromTemplate([
+    { label: tMain('tray.open'), click: () => bringForward(ensureWindow()) },
+    { type: 'separator' },
+    {
+      label: tMain('tray.quit'),
+      click: () => {
+        isQuitting = true
+        app.quit()
+      }
+    }
+  ])
+}
+
+function refreshTrayMenu(): void {
+  if (tray && !tray.isDestroyed()) tray.setContextMenu(buildTrayMenu())
+}
+
 function ensureTray(): Tray {
   if (tray && !tray.isDestroyed()) return tray
   tray = new Tray(nativeImage.createFromPath(icon).resize({ width: 16, height: 16 }))
   tray.setToolTip('Plexo')
   tray.on('click', () => bringForward(ensureWindow()))
   tray.on('double-click', () => bringForward(ensureWindow()))
-  tray.setContextMenu(
-    Menu.buildFromTemplate([
-      { label: 'Open Plexo', click: () => bringForward(ensureWindow()) },
-      { type: 'separator' },
-      {
-        label: 'Quit Plexo',
-        click: () => {
-          isQuitting = true
-          app.quit()
-        }
-      }
-    ])
-  )
+  tray.setContextMenu(buildTrayMenu())
   return tray
 }
 
@@ -111,7 +121,15 @@ function titleBarOverlay(): Electron.TitleBarOverlayOptions {
   }
 }
 
-function createWindow(): void {
+function shouldStartMinimized(settings: AppSettings): boolean {
+  return autostart.shouldStartMinimized(
+    settings,
+    process.argv,
+    Boolean(linkFromArgs(process.argv) || pendingLinks().length)
+  )
+}
+
+function createWindow(startMinimized = false): void {
   mainWindow = new BrowserWindow({
     width: 760,
     height: 640,
@@ -145,6 +163,10 @@ function createWindow(): void {
   )
 
   mainWindow.on('ready-to-show', () => {
+    if (startMinimized && pendingLinks().length === 0) {
+      ensureTray()
+      return
+    }
     if (!testKnobs.hideWindow) mainWindow?.show()
   })
 
@@ -169,8 +191,8 @@ function createWindow(): void {
         hasShownTrayNotification = true
         if (!testKnobs.userDataDir && Notification.isSupported()) {
           new Notification({
-            title: 'Plexo is still downloading',
-            body: 'Downloads will continue in the background. Open Plexo again, or use its tray icon, to quit.'
+            title: tMain('tray.stillDownloadingTitle'),
+            body: tMain('tray.stillDownloadingBody')
           }).show()
         }
       }
@@ -237,12 +259,19 @@ app.whenReady().then(async () => {
   // Applied before the window is created so the initial background/icon already match —
   // the saved preference otherwise only takes effect on the next 'updated' event.
   nativeTheme.themeSource = await loadThemeSource()
+  await initMainI18n(await loadLanguage())
 
   app.on('browser-window-created', (_, window) => {
     optimizer.watchWindowShortcuts(window)
   })
 
-  downloadManager = registerIpcHandlers(() => mainWindow)
+  downloadManager = registerIpcHandlers(
+    () => mainWindow,
+    () => {
+      refreshTrayMenu()
+      refreshUpdateMenus()
+    }
+  )
   void startBridge({
     manager: downloadManager,
     offer: (link) => offerLink(link, ensureWindow())
@@ -259,9 +288,12 @@ app.whenReady().then(async () => {
     if (process.platform !== 'darwin') mainWindow?.setTitleBarOverlay(titleBarOverlay())
   })
 
-  createWindow()
+  const settings = await loadSettings()
+  autostart.syncOnStartup(settings)
+  const startMinimized = shouldStartMinimized(settings)
+  createWindow(startMinimized)
   if (testKnobs.hideWindow) app.dock?.hide()
-  startUpdater(() => mainWindow, (await loadSettings()).autoUpdate !== false)
+  startUpdater(() => mainWindow, settings.autoUpdate !== false)
 
   app.on('activate', function () {
     if (mainWindow && !mainWindow.isDestroyed()) {

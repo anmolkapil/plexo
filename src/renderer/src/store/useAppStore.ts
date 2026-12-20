@@ -62,6 +62,8 @@ interface AppStore {
   slowModeSpeed: number
   /** Persisted — MB/s or Mbps, for every speed shown. */
   speedUnit: SpeedUnit
+  /** Persisted — active UI language code. */
+  language: string
 
   /** Lifted out of the Idle screen so it survives a swap to/from the No-connections screen. */
   draftUrl: string
@@ -118,6 +120,8 @@ interface AppStore {
   setDraftUrl: (url: string) => void
   setDestinationDir: (dir: string) => void
   setDefaultDestinationDir: (dir?: string) => void
+  openAtLogin: boolean
+  startMinimized: boolean
 }
 
 // Settings saved by the main process, read once before the first paint (see InitialState).
@@ -173,6 +177,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   slowMode: initial.slowMode,
   slowModeSpeed: initial.slowModeSpeed,
   speedUnit: initial.speedUnit,
+  language: initial.language,
 
   draftUrl: '',
   links: [],
@@ -185,6 +190,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
   destinationDir: initial.destinationDir ?? initial.downloadsDir,
   // Opt-in: a destination saved before this setting existed must not start landing in subfolders.
   categorizeDownloads: initial.categorizeDownloads ?? false,
+  openAtLogin: initial.openAtLogin ?? false,
+  startMinimized: initial.startMinimized ?? false,
 
   loadInterfaces: async () => {
     // A re-scan keeps showing the last result rather than flashing back to 'loading'.

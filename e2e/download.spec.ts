@@ -219,6 +219,11 @@ test.describe('file names @smoke', () => {
       "attachment; filename*=UTF-8''caf%C3%A9.csv",
       /^café\.csv$/
     ],
+    [
+      'an undecodable filename star does not hide a usable filename',
+      'attachment; filename*=UTF-8\'\'caf%E9.pdf; filename="café.pdf"',
+      /^café\.pdf$/
+    ],
     ['path traversal is flattened', 'attachment; filename="../../evil.sh"', /^\.\._\.\._evil\.sh$/],
     ['control characters are replaced', 'attachment; filename="a%0Ab.txt"', /^a_b\.txt$/],
     ['an empty quoted filename falls back to the link', 'attachment; filename=""', /^test\.bin$/],
