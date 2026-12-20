@@ -78,6 +78,8 @@ interface AppStore {
   startedUrl: string
   /** Persisted — the last folder picked, falling back to downloadsDir. */
   destinationDir: string
+  categorizeDownloads: boolean
+  setCategorizeDownloads: (enabled: boolean) => void
 
   /** Asks the main process for the network list now; it also pushes every change. */
   loadInterfaces: () => Promise<void>
@@ -186,6 +188,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
   // Main has already checked this folder exists. Never fall back to the raw pinned setting here:
   // it may point to a removed drive, while destinationDir has safely fallen back to Downloads.
   destinationDir: initial.destinationDir ?? initial.downloadsDir,
+  // Opt-in: a destination saved before this setting existed must not start landing in subfolders.
+  categorizeDownloads: initial.categorizeDownloads ?? false,
   openAtLogin: initial.openAtLogin ?? false,
   startMinimized: initial.startMinimized ?? false,
 
@@ -338,6 +342,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
 
   setDraftUrl: (draftUrl) => set({ draftUrl }),
+  setCategorizeDownloads: (categorizeDownloads) => {
+    set({ categorizeDownloads })
+    persist({ categorizeDownloads })
+  },
   setDestinationDir: (destinationDir) => {
     set({ destinationDir })
     if (!get().defaultDestinationDir) {
