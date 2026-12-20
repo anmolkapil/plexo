@@ -10,6 +10,7 @@ import {
   type IpcMainInvokeEvent
 } from 'electron'
 import { reportFailure, reportingAvailability, setReporting } from '../reporting'
+import { setQuitWhenIdle } from '../browserBridge'
 import { FALLBACK_LANGUAGE, isLocaleCode } from '../../shared/i18n'
 import { IpcChannels } from '../../shared/ipc-channels'
 import type { IpcContract } from '../../shared/ipc-contract'
@@ -180,6 +181,7 @@ export function registerIpcHandlers(
     if (revision !== undefined && Object.keys(patch).length === 1) return
     // Read back rather than taken from the patch: what was saved is what passed the checks.
     const applied = await loadSettings()
+    setQuitWhenIdle(applied.quitWhenIdle === true)
     await manager.applySettings(applied)
   })
 
@@ -216,6 +218,7 @@ export function registerIpcHandlers(
         slowModeSpeed: settings.slowModeSpeed ?? DEFAULT_SLOW_MODE_SPEED,
         speedUnit: settings.speedUnit ?? 'bytes',
         language: await loadLanguage(),
+        quitWhenIdle: settings.quitWhenIdle,
         destinationDir: destinationExists ? effectiveDir : undefined,
         defaultDestinationDir: settings.defaultDestinationDir,
         ...(!canSealPasswords() && { noKeychain: true }),

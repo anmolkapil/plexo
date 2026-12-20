@@ -3,6 +3,10 @@
     "name": "English"
   },
   "settings": {
+    "quitWhenIdle": {
+      "title": "Quit on close when idle",
+      "hint": "Keep Plexo in the tray only for running or queued downloads, including scheduled ones. Browser capture stops when Plexo quits."
+    },
     "language": {
       "title": "Language",
       "hint": "Applies on Save. Currently covers menus, update dialogs and notifications."

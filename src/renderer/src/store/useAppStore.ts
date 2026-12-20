@@ -120,6 +120,7 @@ interface AppStore {
   setDefaultDestinationDir: (dir?: string) => void
   openAtLogin: boolean
   startMinimized: boolean
+  quitWhenIdle: boolean
 }
 
 // Settings saved by the main process, read once before the first paint (see InitialState).
@@ -188,6 +189,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   destinationDir: initial.destinationDir ?? initial.downloadsDir,
   openAtLogin: initial.openAtLogin ?? false,
   startMinimized: initial.startMinimized ?? false,
+  quitWhenIdle: initial.quitWhenIdle ?? false,
 
   loadInterfaces: async () => {
     // A re-scan keeps showing the last result rather than flashing back to 'loading'.
