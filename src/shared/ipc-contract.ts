@@ -6,6 +6,8 @@ import type {
   PendingLink,
   ProbeResult,
   StartDownloadRequest,
+  SequentialBatchRequest,
+  SequentialBatchState,
   TelegramAuthState,
   TelegramCredentials,
   TelegramMediaPage,
@@ -40,6 +42,10 @@ export interface IpcContract {
   /** `linkId`: the PendingLink whose browser sign-in it starts with. */
   startDownload: { args: [request: StartDownloadRequest, linkId?: string]; result: string }
   /** Every download, oldest first, each as a snapshot. */
+  startSequentialBatch: { args: [request: SequentialBatchRequest]; result: void }
+  sequentialBatchState: { args: []; result: SequentialBatchState | null }
+  retrySequentialBatch: { args: []; result: void }
+  cancelSequentialBatch: { args: []; result: void }
   listDownloads: { args: []; result: DownloadUpdate[] }
   /** Finished downloads, newest first. One is forgotten with removeDownload. */
   listHistory: { args: []; result: FinishedDownload[] }

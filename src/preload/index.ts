@@ -8,6 +8,7 @@ import type {
   InitialState,
   MagnetCheckStatus,
   NetworkInterfaceInfo,
+  SequentialBatchState,
   TelegramAuthState,
   TelegramCredentials,
   UpdateState,
@@ -47,6 +48,19 @@ const plexoApi = {
   openDownload: (id: string) => invoke('openDownload', id),
   startDownload: (request: IpcContract['startDownload']['args'][0], linkId?: string) =>
     invoke('startDownload', request, linkId),
+  startSequentialBatch: (request: IpcContract['startSequentialBatch']['args'][0]) =>
+    invoke('startSequentialBatch', request),
+  sequentialBatchState: () => invoke('sequentialBatchState'),
+  retrySequentialBatch: () => invoke('retrySequentialBatch'),
+  cancelSequentialBatch: () => invoke('cancelSequentialBatch'),
+  onSequentialBatchChanged: (
+    callback: (state: SequentialBatchState | null) => void
+  ): (() => void) => {
+    const listener = (_event: IpcRendererEvent, state: SequentialBatchState | null): void =>
+      callback(state)
+    ipcRenderer.on(IpcChannels.sequentialBatchChanged, listener)
+    return () => ipcRenderer.removeListener(IpcChannels.sequentialBatchChanged, listener)
+  },
   listDownloads: () => invoke('listDownloads'),
   listHistory: () => invoke('listHistory'),
   clearHistory: () => invoke('clearHistory'),

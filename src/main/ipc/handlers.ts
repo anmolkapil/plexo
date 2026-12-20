@@ -19,6 +19,7 @@ import {
   type ThemeSource
 } from '../../shared/types'
 import { DownloadManager } from '../download/downloadManager'
+import { SequentialBatch } from '../download/sequentialBatch'
 import { getDefaultDownloadsDir, getHomeDir } from '../download/paths'
 import { listHistory } from '../download/history'
 import { probeUrl } from '../download/probe'
@@ -128,6 +129,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
     console.error('[plexo] telegram restore', error)
   })
   const manager = new DownloadManager(getWindow, networks, telegram)
+  const sequentialBatch = new SequentialBatch(manager, getWindow)
   // Waking from sleep, the networks may have changed without a poll in between to see it.
   powerMonitor.on('resume', () => {
     manager.systemResumed()
@@ -281,6 +283,11 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): Down
     if (linkId !== undefined) releaseLink(linkId)
     return id
   })
+
+  handle('startSequentialBatch', async (_event, request) => sequentialBatch.start(request))
+  handle('sequentialBatchState', async () => sequentialBatch.getState())
+  handle('retrySequentialBatch', async () => sequentialBatch.retry())
+  handle('cancelSequentialBatch', async () => sequentialBatch.cancel())
 
   handle('listDownloads', async () => manager.listDownloads())
 

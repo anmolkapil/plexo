@@ -52,7 +52,7 @@ async function openBatchImport(plexo: import('./fixtures').PlexoApp): Promise<vo
   await page.getByRole('button', { name: 'Batch import' }).click()
 }
 
-test('a text file import becomes one batch whose links all start together', async ({
+test('a text file import downloads each link to its category folder', async ({
   plexo,
   serve,
   dirs
@@ -75,16 +75,15 @@ test('a text file import becomes one batch whose links all start together', asyn
   })
   await page.getByRole('button', { name: 'Add (2)' }).click()
 
-  // One scrollable review: both links, by the names the servers gave them.
   const list = page.getByRole('list', { name: 'Batch links' })
   await expect(list.getByRole('listitem')).toHaveCount(2)
-  await expect(list).toContainText('installer.bin')
-  await expect(list).toContainText('report.pdf')
+  await expect(list).toContainText(program.url())
+  await expect(list).toContainText(document.url())
+  expect(program.log).toHaveLength(0)
+  expect(document.log).toHaveLength(0)
   // Organizing is opt-in, so the batch asks for it like a one-by-one download would.
   await page.getByRole('checkbox', { name: /Organize direct downloads/ }).check()
-  // The last link started is what the automatic checks verify; the first is checked by hand below.
-  await plexo.expectNextDownload(document.sha256, join(dirs.dest, 'Plexo', 'Documents'))
-  await page.getByRole('button', { name: 'Download all (2)' }).click()
+  await page.getByRole('button', { name: 'Download all (2)', exact: true }).click()
 
   await expect
     .poll(async () => (await plexo.all()).filter((state) => state.status === 'completed'))
@@ -101,74 +100,48 @@ test('a text file import becomes one batch whose links all start together', asyn
   )
 })
 
-test('a batch respects the downloads-at-once setting', async ({ plexo, serve, dirs }) => {
-  // One download at a time: the rest of the batch waits in the queue, however it was started.
-  await plexo.api.updateSettings({ downloadsAtOnce: 1 })
-  const program = await serve({
-    size: 4 * BLOCK,
-    contentDisposition: 'attachment; filename="queue-a.bin"'
-  })
-  const document = await serve({
-    size: 4 * BLOCK,
-    contentDisposition: 'attachment; filename="queue-b.pdf"'
-  })
+test('a batch probes links sequentially even when multiple downloads are allowed', async ({
+  plexo,
+  serve,
+  dirs
+}) => {
+  await plexo.api.updateSettings({ downloadsAtOnce: 3 })
+  const first = await serve({ size: 4 * BLOCK })
+  const second = await serve({ size: 4 * BLOCK })
   await stubFolderPicker(plexo, dirs.dest)
   await openBatchImport(plexo)
   const page = plexo.page
-  await page.locator('#batch-links').fill(`${program.url()}\n${document.url()}`)
+  await page.locator('#batch-links').fill(`${first.url()}\n${second.url()}`)
   await page.getByRole('button', { name: 'Add (2)' }).click()
+  await expect(page.getByRole('list', { name: 'Batch links' }).getByRole('listitem')).toHaveCount(2)
+  expect(first.log).toHaveLength(0)
+  expect(second.log).toHaveLength(0)
 
-  // Held mid-file, so the first download can be observed while it runs.
-  const programHeld = program.hold(2 * BLOCK)
-  const documentHeld = document.hold(2 * BLOCK)
-  await page.getByRole('button', { name: 'Download all (2)' }).click()
-  // One runs; the other waits its turn.
-  await expect
-    .poll(async () => (await plexo.all()).map((state) => state.status).sort())
-    .toEqual(['downloading', 'queued'])
-  program.release()
-  await programHeld
-  // A slot frees only as a download finishes: now the second one runs.
-  await expect
-    .poll(async () => (await plexo.all()).map((state) => state.status))
-    .toEqual(['completed', 'downloading'])
-  document.release()
-  await documentHeld
-  await expect
-    .poll(async () => (await plexo.all()).map((state) => state.status))
-    .toEqual(['completed', 'completed'])
-})
-
-test('a large batch checks a few links at a time, and Cancel leaves the rest untouched', async ({
-  plexo,
-  serve
-}) => {
-  // Every request hangs without answering, so a check only ever ends by timing out: what limits
-  // how many links are asked about is the cap and closing the review, nothing else.
-  const origin = await serve({ size: 1024 })
-  origin.setRule(() => 'stallHeaders')
-  const page = plexo.page
-  await page.getByRole('button', { name: 'New download' }).first().click()
-  await page.getByRole('button', { name: 'Batch import' }).click()
-  await page
-    .locator('#batch-links')
-    .fill(Array.from({ length: 12 }, (_, i) => origin.url(`/file-${i}.bin`)).join('\n'))
-  await page.getByRole('button', { name: 'Add (12)' }).click()
-
-  // Four links are being checked at once; the other eight wait for a free checker.
-  await expect.poll(() => origin.log.length).toBe(4)
-  await page.waitForTimeout(500)
-  expect(origin.log).toHaveLength(4)
-
-  // Closing the review stops the queue. The four checks already in flight run out and are
-  // ignored — longer than a check's whole timeout passes — and no waiting link is ever asked
-  // about, let alone started. The click is dispatched rather than clicked: the app window is
-  // hidden for the test, so a real click waits seconds for stable frames, and Cancel must land
-  // while the first checks are still in flight.
-  await page.getByRole('button', { name: 'Cancel', exact: true }).dispatchEvent('click')
-  await page.waitForTimeout(3000)
-  expect(origin.log).toHaveLength(4)
-  expect(await plexo.api.listDownloads()).toHaveLength(0)
+  const firstHeld = first.hold(2 * BLOCK)
+  const secondHeld = second.hold(2 * BLOCK)
+  try {
+    await page.getByRole('button', { name: 'Download all (2)', exact: true }).click()
+    await firstHeld
+    await expect
+      .poll(async () => (await plexo.all()).some((item) => item.status === 'downloading'))
+      .toBe(true)
+    await page.waitForTimeout(500)
+    expect(first.log.length).toBeGreaterThan(0)
+    expect(second.log).toHaveLength(0)
+    first.release()
+    await secondHeld
+    expect(second.log.length).toBeGreaterThan(0)
+    await expect
+      .poll(async () => (await plexo.all()).some((item) => item.status === 'completed'))
+      .toBe(true)
+    second.release()
+    await expect
+      .poll(async () => (await plexo.all()).filter((item) => item.status === 'completed'))
+      .toHaveLength(2)
+  } finally {
+    first.release()
+    second.release()
+  }
 })
 
 test('imports clipboard text as one batch for review, without starting anything', async ({
@@ -177,40 +150,116 @@ test('imports clipboard text as one batch for review, without starting anything'
 }) => {
   const first = await serve({ size: 1024 })
   const second = await serve({ size: 2048 })
-  await plexo.evaluateMain(({ clipboard }, links) => {
-    clipboard.writeText(links)
-  }, `${first.url()}\n${second.url()}`)
+  await plexo.evaluateMain(({ clipboard }) => clipboard.clear(), undefined)
   const page = plexo.page
   await page.getByRole('button', { name: 'New download' }).first().click()
   await page.getByRole('button', { name: 'Batch import' }).click()
+  await plexo.evaluateMain(({ clipboard }, links) => {
+    clipboard.writeText(links)
+  }, `${first.url()}\n${second.url()}`)
   await page.getByRole('button', { name: 'Paste from clipboard' }).click()
   await expect(
     page.getByRole('list', { name: 'Links to import' }).getByRole('listitem')
   ).toHaveCount(2)
   await page.getByRole('button', { name: 'Add (2)' }).click()
 
-  // Review lists both links; nothing downloads until Download all is clicked.
   await expect(page.getByRole('list', { name: 'Batch links' }).getByRole('listitem')).toHaveCount(2)
-  await expect(page.getByRole('button', { name: 'Download all (2)' })).toBeEnabled()
+  await expect(page.getByRole('button', { name: 'Download all (2)', exact: true })).toBeEnabled()
+  expect(first.log).toHaveLength(0)
+  expect(second.log).toHaveLength(0)
   expect(await plexo.api.listDownloads()).toHaveLength(0)
   await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await page.waitForTimeout(500)
+  expect(first.log).toHaveLength(0)
+  expect(second.log).toHaveLength(0)
+  expect(await plexo.api.listDownloads()).toHaveLength(0)
 })
 
-test('a failed link stays visible when valid links are submitted', async ({
+test('a failed batch probe can be retried before advancing to the next link', async ({
   plexo,
   serve,
   dirs
 }) => {
-  const valid = await serve({ size: 1024 })
-  const page = plexo.page
+  const first = await serve({
+    size: 4 * BLOCK,
+    contentDisposition: 'attachment; filename="first.bin"'
+  })
+  const second = await serve({
+    size: 4 * BLOCK,
+    contentDisposition: 'attachment; filename="second.bin"'
+  })
+  first.setRule(() => ({ status: 503 }))
   await stubFolderPicker(plexo, dirs.dest)
   await openBatchImport(plexo)
-  await page.locator('#batch-links').fill(`${valid.url()}\nhttp://127.0.0.1:1/unreachable`)
+  const page = plexo.page
+  await page.locator('#batch-links').fill(`${first.url()}\n${second.url()}`)
   await page.getByRole('button', { name: 'Add (2)' }).click()
-  await page.getByRole('button', { name: 'Download 1 valid links' }).click()
-  const list = page.getByRole('list', { name: 'Batch links' })
-  await expect(list).toContainText('127.0.0.1:1/unreachable')
-  await expect(list).toContainText('Added to downloads')
-  await expect.poll(async () => (await plexo.all()).length).toBe(1)
-  await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await page.getByRole('button', { name: 'Download all (2)', exact: true }).click()
+
+  const status = page.getByRole('region', { name: 'Sequential batch status' })
+  await expect(status).toContainText('Batch needs attention')
+  await expect(status).toContainText('2 links remaining')
+  await expect(status.getByRole('button', { name: 'Retry batch' })).toBeVisible()
+  expect(first.log.length).toBeGreaterThan(0)
+  expect(second.log).toHaveLength(0)
+  expect(await plexo.api.listDownloads()).toHaveLength(0)
+  const failed = await page.evaluate(() => window.plexo.sequentialBatchState())
+  expect(failed?.phase).toBe('error')
+  expect(failed?.request.urls).toEqual([first.url(), second.url()])
+
+  first.setRule(() => 'ok')
+  const firstHeld = first.hold(2 * BLOCK)
+  const secondHeld = second.hold(2 * BLOCK)
+  try {
+    await status.getByRole('button', { name: 'Retry batch' }).click()
+    await firstHeld
+    await expect(status).toContainText('Waiting for the current download')
+    expect(second.log).toHaveLength(0)
+    first.release()
+    await secondHeld
+    expect(second.log.length).toBeGreaterThan(0)
+    await expect(status).toContainText('1 link remaining')
+    second.release()
+    await expect
+      .poll(async () => (await plexo.all()).filter((item) => item.status === 'completed'))
+      .toHaveLength(2)
+    await expect(status).toHaveCount(0)
+  } finally {
+    first.release()
+    second.release()
+  }
+})
+
+test('canceling a running batch leaves its current download and never probes the next', async ({
+  plexo,
+  serve,
+  dirs
+}) => {
+  const first = await serve({ size: 4 * BLOCK })
+  const second = await serve({ size: 4 * BLOCK })
+  await stubFolderPicker(plexo, dirs.dest)
+  await openBatchImport(plexo)
+  const page = plexo.page
+  await page.locator('#batch-links').fill(`${first.url()}\n${second.url()}`)
+  await page.getByRole('button', { name: 'Add (2)' }).click()
+  const firstHeld = first.hold(2 * BLOCK)
+  try {
+    await page.getByRole('button', { name: 'Download all (2)', exact: true }).click()
+    await firstHeld
+    const status = page.getByRole('region', { name: 'Sequential batch status' })
+    await expect(status).toContainText('Waiting for the current download')
+    expect(second.log).toHaveLength(0)
+    await status.getByRole('button', { name: 'Cancel batch' }).click()
+    await expect(status).toHaveCount(0)
+    expect(await page.evaluate(() => window.plexo.sequentialBatchState())).toBeNull()
+    first.release()
+    await expect
+      .poll(async () => (await plexo.all()).filter((item) => item.status === 'completed'))
+      .toHaveLength(1)
+    await page.waitForTimeout(500)
+    expect(second.log).toHaveLength(0)
+    expect(await plexo.all()).toHaveLength(1)
+  } finally {
+    first.release()
+  }
 })

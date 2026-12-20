@@ -5,6 +5,7 @@ import { LimitsDialog } from './components/LimitsDialog'
 import { NetworkBindingDialog } from './components/NetworkBindingDialog'
 import { NewDownloadDialog } from './components/NewDownloadDialog'
 import { StatusBar } from './components/StatusBar'
+import { SequentialBatchStatus } from './components/SequentialBatchStatus'
 import { TelegramDialog } from './components/TelegramDialog'
 import { TitleBar } from './components/TitleBar'
 import { TooltipProvider } from './components/ui/tooltip'
@@ -101,6 +102,7 @@ function App(): React.JSX.Element {
       <DownloadActionsProvider>
         <div className="flex h-full flex-col">
           <TitleBar />
+          <SequentialBatchStatus />
           <div className="min-h-0 flex-1">
             <CurrentScreen />
           </div>

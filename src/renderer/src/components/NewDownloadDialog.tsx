@@ -1,9 +1,8 @@
-import type { HttpProbeResult, ProbeResult, UsenetServer } from '@shared/types'
+import type { ProbeResult, UsenetServer } from '@shared/types'
 import { categoryDirectory, downloadCategory } from '@shared/downloadCategories'
 import { cn } from 'cn'
 import {
   AlertTriangle,
-  Check,
   ChevronLeft,
   ChevronRight,
   FolderOpen,
@@ -19,7 +18,6 @@ import { useNetworkUsage } from '../hooks/useNetworks'
 import { useNetworkVisuals } from '../hooks/useNetworkVisuals'
 import { useDownloadSchedule } from '../hooks/useDownloadSchedule'
 import { extractImportLinks } from '../utils/importLinks'
-import { runBounded } from '../utils/boundedQueue'
 import { useAppStore } from '../store/useAppStore'
 import {
   acceptedLink,
@@ -45,10 +43,6 @@ type ProbeState =
   | { status: 'error'; message: string }
 
 const PROBE_DEBOUNCE_MS = 600
-
-/** How many of a batch's links are checked at once: a handful of concurrent requests, not one
- * per link. */
-const PROBE_CONCURRENCY = 4
 
 type StreamsChoice = 'auto' | number
 /** Streams per network the user can pick instead of Auto. */
@@ -380,39 +374,14 @@ function BatchImport({
   )
 }
 
-/** One link of a batch under review: what checking it found, and where it stands now. */
-type BatchItem =
-  | { status: 'checking'; url: string }
-  | { status: 'ready'; url: string; result: HttpProbeResult; startError?: string }
-  | { status: 'error'; url: string; message: string }
-  | { status: 'added'; url: string; name: string }
-
-/** A whole batch in one form: every link in a scrollable list, one destination, one set of
- * networks, and one start that submits them all. Each file is still its own download — its own
- * name, its own category folder, its own slot in the queue — so how many run at once stays the
- * downloads-at-once setting's call, exactly as for downloads started one by one. */
 function BatchDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Element {
-  const { schedule, window: scheduleWindow } = useDownloadSchedule()
-  const scheduledWait = schedule?.enabled && !scheduleWindow.allowed
-  // Fixed for this form's life: it is keyed by formKey, which is bumped as the batch begins.
   const [urls] = useState(() => useAppStore.getState().batchLinks)
-  const [items, setItems] = useState<BatchItem[]>(() =>
-    urls.map((url) => ({ status: 'checking', url }))
-  )
-  const setItem = (url: string, next: BatchItem): void => {
-    setItems((now) => now.map((item) => (item.url === url ? next : item)))
-  }
   const homeDir = useAppStore((store) => store.homeDir)
   const storeDestinationDir = useAppStore((store) => store.destinationDir)
   const defaultDestinationDir = useAppStore((store) => store.defaultDestinationDir)
   const categorizeDownloads = useAppStore((store) => store.categorizeDownloads)
   const setCategorizeDownloads = useAppStore((store) => store.setCategorizeDownloads)
   const [oneOffDestinationDir, setOneOffDestinationDir] = useState<string | null>(null)
-  const full = useAppStore(
-    (store) =>
-      Object.values(store.downloads).filter((download) => download.status === 'downloading')
-        .length >= store.downloadsAtOnce
-  )
   const [starting, setStarting] = useState(false)
   const [startError, setStartError] = useState<string | null>(null)
   // Tracks deselections rather than selections, so a newly-detected interface starts selected.
@@ -424,57 +393,8 @@ function BatchDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Elemen
   // For this batch only: the next one starts on Auto again.
   const [streamsChoice, setStreamsChoice] = useState<StreamsChoice>('auto')
 
-  // Every link checked, a few at a time: each check is one request, and a pasted file can hold
-  // hundreds of links. Checking stops taking new links when the form closes; the requests already
-  // sent can't be recalled, so their answers are ignored. (React's dev double-mount briefly runs
-  // two of these at once; only the second one's answers are kept.)
-  useEffect(() => {
-    let stale = false
-    void runBounded(
-      urls,
-      PROBE_CONCURRENCY,
-      async (url) => {
-        try {
-          const result = await window.plexo.probeUrl(url)
-          if (stale) return
-          setItem(
-            url,
-            result.kind === 'http'
-              ? { status: 'ready', url, result }
-              : {
-                  status: 'error',
-                  url,
-                  message: 'A torrent or Usenet link is added one at a time, as a single download.'
-                }
-          )
-        } catch (error) {
-          if (stale) return
-          setItem(url, { status: 'error', url, message: describeError(error) })
-        }
-      },
-      () => stale
-    )
-    return () => {
-      stale = true
-    }
-  }, [urls])
-
-  const readyItems = items.filter(
-    (item): item is Extract<BatchItem, { status: 'ready' }> => item.status === 'ready'
-  )
-  const checkingCount = items.filter((item) => item.status === 'checking').length
-  const failedChecks = items.some((item) => item.status === 'error')
-  // A folder picked by hand wins over the category folders, exactly as it does for one download.
   const baseDir = oneOffDestinationDir ?? storeDestinationDir
-  const dirFor = (fileName: string): string => {
-    if (oneOffDestinationDir) return oneOffDestinationDir
-    const category = categorizeDownloads ? downloadCategory(fileName) : undefined
-    return category ? categoryDirectory(baseDir, category, window.plexo.platform) : baseDir
-  }
   const freeSpace = useFreeSpace(baseDir)
-  // What the batch needs together: one click starts every ready link at once.
-  const totalNeeded = readyItems.reduce((sum, item) => sum + (item.result.totalBytes ?? 0), 0)
-  const hasInsufficientSpace = freeSpace !== null && totalNeeded > 0 && totalNeeded > freeSpace
 
   const interfaces = useAppStore((store) => store.interfaces)
   const networkVisual = useNetworkVisuals()
@@ -518,91 +438,32 @@ function BatchDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Elemen
   }
 
   const canStart =
-    !starting &&
-    checkingCount === 0 &&
-    readyItems.length > 0 &&
-    selectedInterfaceIds.length > 0 &&
-    Boolean(baseDir) &&
-    !hasInsufficientSpace
-  const startLabel = starting
-    ? 'Starting'
-    : checkingCount > 0
-      ? 'Checking links'
-      : scheduledWait
-        ? 'Add to scheduled queue'
-        : full
-          ? 'Add to queue'
-          : failedChecks
-            ? `Download ${readyItems.length} valid links`
-            : `Download all (${readyItems.length})`
+    !starting && urls.length > 0 && selectedInterfaceIds.length > 0 && Boolean(baseDir)
 
   const handleStartAll = async (): Promise<void> => {
     if (!canStart) return
-    const targets = readyItems
     setStarting(true)
     setStartError(null)
-    let started = 0
-    for (const item of targets) {
-      const result = item.result
-      const multiChunk = result.supportsRanges && result.totalBytes !== null
-      try {
-        await window.plexo.startDownload({
-          kind: 'http',
-          url: result.finalUrl,
-          requestedUrl: result.requestedUrl,
-          destinationDir: dirFor(result.suggestedFileName),
-          suggestedFileName: result.suggestedFileName,
-          totalBytes: result.totalBytes ?? 0,
-          // A file that can't split takes one connection on one network, as it would alone.
-          supportsRanges: multiChunk,
-          interfaceIds: multiChunk ? selectedInterfaceIds : selectedInterfaceIds.slice(0, 1),
-          etag: result.etag,
-          lastModified: result.lastModified,
-          streamsPerNetwork: streamsChoice === 'auto' ? undefined : streamsChoice
-        })
-        started++
-        setItem(item.url, { status: 'added', url: item.url, name: result.suggestedFileName })
-      } catch (error) {
-        setItem(item.url, { ...item, startError: describeError(error) })
-      }
-    }
-    // Remembered for the next download, like the folder (see NewDownloadForm).
-    if (started > 0) {
+    try {
+      await window.plexo.startSequentialBatch({
+        urls,
+        destinationDir: baseDir,
+        categorizeDownloads: categorizeDownloads && !oneOffDestinationDir,
+        interfaceIds: selectedInterfaceIds,
+        streamsChoice
+      })
       for (const id of availableIds) {
         const off = !selectedInterfaceIds.includes(id)
         if (off !== Boolean(networkPreferences[id]?.off)) {
           setNetworkPreference(id, { off: off || undefined })
         }
       }
-    }
-    setStarting(false)
-    // Everything asked for is on its way: the downloads list behind this dialog shows them.
-    if (started === targets.length && !failedChecks) {
       useAppStore.setState({ batchLinks: [] })
       onDone()
-    } else if (started !== targets.length) {
-      setStartError(
-        `${targets.length - started} of ${targets.length} links couldn’t be started. The list keeps them for another try.`
-      )
+    } catch (error) {
+      setStartError(describeError(error))
+      setStarting(false)
     }
-  }
-
-  const itemDetail = (item: BatchItem): string => {
-    if (item.status === 'checking') return 'Checking the link…'
-    if (item.status === 'added') return 'Added to downloads'
-    if (item.status === 'error') return item.message
-    if (item.startError) return item.startError
-    const category =
-      categorizeDownloads && !oneOffDestinationDir
-        ? downloadCategory(item.result.suggestedFileName)
-        : undefined
-    return [
-      item.result.totalBytes !== null ? formatBytes(item.result.totalBytes) : 'size unknown',
-      category && `→ Plexo/${category}`,
-      !item.result.supportsRanges && 'one connection'
-    ]
-      .filter(Boolean)
-      .join(' · ')
   }
 
   return (
@@ -616,38 +477,22 @@ function BatchDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Elemen
       <div className="flex items-center gap-2 border-b-[0.5px] border-border py-3 pr-3 pl-5">
         <DialogTitle className="flex-1 py-1 text-[16px] font-semibold">New download</DialogTitle>
         <span className="text-xs text-muted-foreground">
-          {items.length} {items.length === 1 ? 'link' : 'links'}
+          {urls.length} {urls.length === 1 ? 'link' : 'links'}
         </span>
       </div>
 
       <div className="flex min-h-0 flex-col gap-3.5 overflow-y-auto px-5 py-4">
+        <p className="text-[12.5px] text-muted-foreground">
+          Links are checked and downloaded one at a time, in the order shown. File names and sizes
+          are determined when each link is processed.
+        </p>
         <ul
           aria-label="Batch links"
           className="flex max-h-64 min-h-0 flex-col divide-y-[0.5px] divide-border overflow-y-auto rounded-lg border-[0.5px] border-border"
         >
-          {items.map((item) => (
-            <li key={item.url} className="flex items-center gap-3 px-3 py-2">
-              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span className="truncate text-[13.5px] font-medium">
-                  {item.status === 'ready'
-                    ? item.result.suggestedFileName
-                    : item.status === 'added'
-                      ? item.name
-                      : item.url}
-                </span>
-                <span
-                  className={cn(
-                    'truncate font-mono text-[11px]',
-                    item.status === 'error' ? 'text-[var(--color-danger)]' : 'text-muted-foreground'
-                  )}
-                >
-                  {itemDetail(item)}
-                </span>
-              </div>
-              {item.status === 'error' && (
-                <AlertTriangle aria-hidden className="size-4 shrink-0 text-[var(--color-danger)]" />
-              )}
-              {item.status === 'added' && <Check aria-hidden className="size-4 shrink-0" />}
+          {urls.map((url, index) => (
+            <li key={`${index}-${url}`} className="truncate px-3 py-2 text-[13.5px]" title={url}>
+              {url}
             </li>
           ))}
         </ul>
@@ -657,14 +502,7 @@ function BatchDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Elemen
           <div className="flex min-w-0 flex-1 items-baseline gap-2 truncate font-mono text-[12.5px]">
             <span className="truncate">{toDisplayPath(baseDir, homeDir)}</span>
             {freeSpace !== null && (
-              <span
-                className={cn(
-                  'shrink-0 text-[11.5px] tabular-nums',
-                  hasInsufficientSpace
-                    ? 'font-medium text-[var(--color-danger)]'
-                    : 'text-muted-foreground'
-                )}
-              >
+              <span className="shrink-0 text-[11.5px] tabular-nums text-muted-foreground">
                 ({formatBytes(freeSpace)} free)
               </span>
             )}
@@ -711,18 +549,6 @@ function BatchDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Elemen
           <div className="font-mono text-[11px] text-muted-foreground">per network</div>
         </div>
 
-        {hasInsufficientSpace && (
-          <div
-            role="alert"
-            className="flex items-start gap-2 text-[12px] leading-snug text-[var(--color-danger)]"
-          >
-            <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
-            <span>
-              Not enough disk space: this batch needs {formatBytes(totalNeeded)}, but only{' '}
-              {formatBytes(freeSpace ?? 0)} is free on this drive.
-            </span>
-          </div>
-        )}
         {usedUpPick.length > 0 && (
           <div className="flex items-start gap-2 text-[12px] leading-snug text-[var(--color-usb-text)]">
             <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
@@ -754,7 +580,7 @@ function BatchDownloadForm({ onDone }: { onDone: () => void }): React.JSX.Elemen
           Cancel
         </Button>
         <Button type="submit" disabled={!canStart}>
-          {startLabel}
+          {starting ? 'Starting' : `Download all (${urls.length})`}
         </Button>
       </div>
     </form>

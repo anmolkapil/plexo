@@ -441,6 +441,7 @@ async function ensureDiskSpace(destinationDir: string, requiredBytes: number): P
 
 export class DownloadManager {
   private runtimes = new Map<string, DownloadRuntime>()
+  onBatchDownloadUpdate?: (id: string, status: DownloadStatus, error?: string) => void
   /** Downloads whose new link is being checked: two at once could both pass and both resume. */
   private relinking = new Set<string>()
   /** Downloads that were paused during this session (not restored as paused on startup). */
@@ -2646,6 +2647,7 @@ export class DownloadManager {
     // would put it back on screen after the renderer has already moved on.
     if (this.runtimes.get(runtime.state.id) !== runtime) return
     if (persist) this.schedulePersistence(runtime)
+    this.onBatchDownloadUpdate?.(runtime.state.id, runtime.state.status, runtime.state.error)
     const window = this.getWindow()
     if (!window || window.isDestroyed()) return
     if (runtime.state.status === 'paused' || runtime.state.status === 'cancelled') {

@@ -745,3 +745,18 @@ export interface UsenetServerInput {
   connections: number
   password?: string
 }
+
+export interface SequentialBatchRequest {
+  urls: string[]
+  destinationDir: string
+  categorizeDownloads: boolean
+  interfaceIds: string[]
+  streamsChoice: 'auto' | number
+}
+
+export interface SequentialBatchState {
+  request: SequentialBatchRequest
+  currentId?: string
+  phase: 'scheduled' | 'starting' | 'waiting' | 'error'
+  error?: string
+}
