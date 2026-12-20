@@ -1,8 +1,9 @@
 import { reportFailure } from '../reporting'
+import { renameWithRetry, writeDurably } from '../jsonFile'
 import { trashDownload } from './trashDownload'
 import { describeError } from '../../shared/errors'
 import { randomUUID } from 'node:crypto'
-import { lstat, readFile, readdir, rename, rm, stat, statfs, writeFile } from 'node:fs/promises'
+import { lstat, readFile, readdir, rm, stat, statfs, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, sep } from 'node:path'
 import type { BrowserWindow } from 'electron'
 import { app, Notification, powerSaveBlocker, safeStorage, shell } from 'electron'
@@ -383,6 +384,12 @@ const isNotFound = (error: unknown): boolean =>
 function isCurrentManifest(value: unknown, id: string): value is PersistedDownload {
   const manifest = value as Partial<PersistedDownload> | null
   return manifest?.version === 7 && manifest.state?.id === id
+}
+
+/** A manifest another version of Plexo wrote: whole, but not one this version reads. */
+function isOtherVersion(value: unknown): boolean {
+  const version = (value as { version?: unknown } | null)?.version
+  return typeof version === 'number' && version !== 7
 }
 
 /**
@@ -847,10 +854,38 @@ export class DownloadManager {
     const restored: DownloadRuntime[] = []
     await Promise.all(
       entries.map(async (id) => {
-        await rm(`${this.manifestPath(id)}.tmp`, { force: true }).catch(() => {})
+        const temporaryPath = `${this.manifestPath(id)}.tmp`
         let persisted: unknown
         try {
-          persisted = JSON.parse(await readFile(this.manifestPath(id), 'utf-8'))
+          let unreadable: unknown = null
+          try {
+            persisted = JSON.parse(await readFile(this.manifestPath(id), 'utf-8'))
+          } catch (error) {
+            if (!(error instanceof SyntaxError || isNotFound(error))) throw error
+            unreadable = error
+          }
+          // A crash can leave the manifest missing, garbled or damaged into something that still
+          // parses (`{}`) while the checkpoint that was about to replace it is whole: a flushed
+          // one is as good as the manifest itself. Another version's manifest is not damage, and
+          // is cleared below as it always was, checkpoint or not.
+          if (
+            unreadable !== null ||
+            !(isCurrentManifest(persisted, id) || isOtherVersion(persisted))
+          ) {
+            const checkpoint: unknown = await readFile(temporaryPath, 'utf-8')
+              .then((text) => JSON.parse(text))
+              .catch((unread: unknown) => {
+                // None left, which is the usual case, or one cut short: no checkpoint either way,
+                // and the manifest is judged as it is.
+                if (isNotFound(unread) || unread instanceof SyntaxError) return undefined
+                throw unread
+              })
+            if (isCurrentManifest(checkpoint, id)) {
+              await renameWithRetry(temporaryPath, this.manifestPath(id))
+              persisted = checkpoint
+            } else if (unreadable !== null) throw unreadable
+          }
+          await rm(temporaryPath, { force: true }).catch(() => {})
         } catch (error) {
           if (!isNotFound(error)) reportFailure('restore', error)
           // No manifest, or a garbled one: nothing can bring it back. Any other read error (a
@@ -2787,8 +2822,9 @@ export class DownloadManager {
           await runtime.file.sync()
         }
         await ensureDirectory(dir)
-        await writeFile(temporaryPath, JSON.stringify(persisted), 'utf-8')
-        await rename(temporaryPath, path)
+        // Flushed before it takes the manifest's place: see writeDurably.
+        await writeDurably(temporaryPath, JSON.stringify(persisted))
+        await renameWithRetry(temporaryPath, path)
       })
     runtime.persistenceChain = operation.then(
       () => {
