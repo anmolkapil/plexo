@@ -1,0 +1,39 @@
+diff --git a/node_modules/random-access-file/index.js b/node_modules/random-access-file/index.js
+index 5e0ed88..e991765 100644
+--- a/node_modules/random-access-file/index.js
++++ b/node_modules/random-access-file/index.js
+@@ -38,6 +38,14 @@ class Pool {
+   }
+ }
+ 
++function isDirectory (dir) {
++  try {
++    return fs.statSync(dir).isDirectory()
++  } catch {
++    return false
++  }
++}
++
+ module.exports = class RandomAccessFile extends RandomAccessStorage {
+   constructor (filename, opts = {}) {
+     const size = opts.size || (opts.truncate ? 0 : -1)
+@@ -76,11 +84,17 @@ module.exports = class RandomAccessFile extends RandomAccessStorage {
+     const self = this
+     const mode = this.mode | (create ? CREAT : 0)
+ 
+-    if (create) fs.mkdir(path.dirname(this.filename), { recursive: true }, ondir)
++    const dir = path.dirname(this.filename)
++
++    if (create) fs.mkdir(dir, { recursive: true }, ondir)
+     else ondir(null)
+ 
+     function ondir (err) {
+-      if (err) return req.callback(err)
++      // Windows refuses to mkdir a drive root (EPERM) even though it is there: a file saved
++      // straight to D:\ needs no folder made for it.
++      if (err && !(process.platform === 'win32' && err.code === 'EPERM' && isDirectory(dir))) {
++        return req.callback(err)
++      }
+       fs.open(self.filename, mode, onopen)
+     }
+ 
