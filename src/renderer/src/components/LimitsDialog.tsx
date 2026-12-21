@@ -1,4 +1,5 @@
 import { DEFAULT_DOWNLOAD_SCHEDULE, scheduleTime, validSchedule } from '@shared/downloadSchedule'
+import { sameProxyEndpoint } from '@shared/proxy'
 import { PrivacyPage } from './ReportingPreference'
 import { UpdatesPage } from './UpdateIndicator'
 import { ScheduleFields } from './ScheduleFields'
@@ -17,7 +18,7 @@ import { useTranslation } from 'react-i18next'
 import { AVAILABLE_LOCALES, changeRendererLanguage } from '../i18n'
 import { useNetworkUsage } from '../hooks/useNetworks'
 import { useNetworkVisuals } from '../hooks/useNetworkVisuals'
-import { useAppStore } from '../store/useAppStore'
+import { useAppStore, withoutPassword } from '../store/useAppStore'
 import { describeError, formatBytes, formatDataUsage, toDisplayPath } from '../utils/format'
 import { useFormatSpeedLimit } from '../hooks/useFormatSpeed'
 import {
@@ -44,9 +45,18 @@ import { Input } from './ui/input'
 import { Switch } from './ui/switch'
 import { ToggleGroup, ToggleGroupItem } from './ui/toggle-group'
 import { UsenetServerDialog } from './UsenetServerDialog'
+import {
+  draftFromProxy,
+  parsedProxyPort,
+  proxyFromDraft,
+  type ProxyDraft
+} from '../utils/proxyForm'
+import { ProxyFields } from './ProxyFields'
 
 /** The page key for Usenet, beside networks' interface ids. */
 const USENET_PAGE = 'usenet'
+
+const PROXY_PAGE = 'proxy'
 
 /** What the dialog edits: a copy taken when it opens, written back only on Save. */
 type Draft = Pick<
@@ -61,6 +71,7 @@ type Draft = Pick<
   | 'openAtLogin'
   | 'startMinimized'
   | 'language'
+  | 'downloadProxy'
 >
 
 /** All downloads as a fresh install has them. */
@@ -665,6 +676,47 @@ function NetworkPage({
   )
 }
 
+function ProxyPage({
+  form,
+  edit
+}: {
+  form: ProxyDraft
+  edit: (patch: Partial<ProxyDraft>) => void
+}): React.JSX.Element {
+  const { t } = useTranslation()
+  const saved = useAppStore((store) => store.downloadProxy)
+  const connected = form.enabled && form.host.trim().length > 0
+  return (
+    <>
+      <div className="flex flex-col gap-1 pb-3">
+        <h3 className="font-sans text-[18px] leading-none font-semibold">Download proxy</h3>
+        <div className="font-mono text-[12px] text-muted-foreground">
+          {connected
+            ? `${form.type.toUpperCase()} ${form.host.trim()}:${parsedProxyPort(form.port, form.type)}`
+            : 'Off'}
+        </div>
+      </div>
+
+      <section className={sectionClass}>
+        <div className="flex items-center justify-between">
+          <h4 className={headingClass}>Proxy server</h4>
+          <label className="ml-auto flex items-center gap-2 text-[13px]">
+            Enabled
+            <Switch checked={form.enabled} onCheckedChange={(enabled) => edit({ enabled })} />
+          </label>
+        </div>
+        <p className={hintClass}>
+          {t('settings.proxy.hint', {
+            defaultValue:
+              'HTTP and Usenet downloads use the per-download proxy first, then the global proxy, then the selected network’s proxy, or connect directly if none is configured. Link checks, torrents, and Telegram do not use the download proxy.'
+          })}
+        </p>
+        {form.enabled && <ProxyFields id="download" draft={form} set={edit} saved={saved} />}
+      </section>
+    </>
+  )
+}
+
 function UsenetPage({
   server,
   enabled,
@@ -958,7 +1010,8 @@ function LimitsEditor({
       defaultDestinationDir,
       openAtLogin,
       startMinimized,
-      language
+      language,
+      downloadProxy
     } = useAppStore.getState()
     return {
       speedLimit,
@@ -970,9 +1023,16 @@ function LimitsEditor({
       defaultDestinationDir,
       openAtLogin,
       startMinimized,
-      language
+      language,
+      downloadProxy
     }
   })
+  const [proxyForm, setProxyForm] = useState<ProxyDraft>(() => draftFromProxy(draft.downloadProxy))
+  const editProxy = (patch: Partial<ProxyDraft>): void => {
+    const next = { ...proxyForm, ...patch }
+    setProxyForm(next)
+    setDraft((previous) => ({ ...previous, downloadProxy: proxyFromDraft(next) }))
+  }
   const change = (patch: Partial<Draft>): void =>
     setDraft((previous) => ({ ...previous, ...patch }))
   const changeNetwork = (id: string, patch: NetworkPreference): void =>
@@ -1002,6 +1062,11 @@ function LimitsEditor({
     setError(null)
     const store = useAppStore.getState()
     const patch: AppSettings = {}
+    let downloadProxyChanged = false
+    if (draft.downloadProxy !== store.downloadProxy) {
+      downloadProxyChanged = true
+      patch.downloadProxy = draft.downloadProxy
+    }
     if (draft.speedLimit !== store.speedLimit) patch.speedLimit = draft.speedLimit
     if (draft.slowMode !== store.slowMode) patch.slowMode = draft.slowMode
     if (draft.slowModeSpeed !== store.slowModeSpeed) patch.slowModeSpeed = draft.slowModeSpeed
@@ -1025,7 +1090,18 @@ function LimitsEditor({
     try {
       await window.plexo.updateSettings(patch)
       if (patch.language) await changeRendererLanguage(patch.language)
-      useAppStore.setState(patch)
+      useAppStore.setState({
+        ...patch,
+        ...(downloadProxyChanged && {
+          downloadProxy: draft.downloadProxy
+            ? withoutPassword(
+                draft.downloadProxy,
+                store.downloadProxy?.hasPassword === true &&
+                  sameProxyEndpoint(store.downloadProxy, draft.downloadProxy)
+              )
+            : undefined
+        })
+      })
       // Last, as switching off stops running NZBs: not done when the rest failed to save.
       if (usenet && usenetEnabled !== undefined && usenetEnabled !== usenet.enabled) {
         // The server as it is, every field kept. No password given: the saved one stays.
@@ -1097,6 +1173,11 @@ function LimitsEditor({
                 ]
               : [])
           ])}
+          {navItem(PROXY_PAGE, 'var(--text-secondary)', 'Proxy', [
+            draft.downloadProxy?.enabled && draft.downloadProxy.host
+              ? `${draft.downloadProxy.type.toUpperCase()} ${draft.downloadProxy.host}:${draft.downloadProxy.port}`
+              : 'Off'
+          ])}
           {navItem(
             USENET_PAGE,
             'var(--text-secondary)',
@@ -1137,6 +1218,8 @@ function LimitsEditor({
               onEnabledChange={setUsenetEnabled}
               onServerSaved={setUsenet}
             />
+          ) : page === PROXY_PAGE ? (
+            <ProxyPage form={proxyForm} edit={editProxy} />
           ) : shown ? (
             <NetworkPage
               key={shown.id}

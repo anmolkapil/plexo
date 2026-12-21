@@ -1,5 +1,5 @@
 import type { Socket } from 'node:net'
-import type { NetworkInterfaceInfo, NetworkPreferences } from '../../../shared/types'
+import type { NetworkInterfaceInfo, NetworkPreferences, ProxyConfig } from '../../../shared/types'
 import {
   asConnectionError,
   compatibleInterfaces,
@@ -298,17 +298,19 @@ function errorCode(error: unknown): string | undefined {
  * they're used. Throws what went wrong, in words.
  *
  * It connects as a download would (see NzbTransfer.openSession): over one of the networks a new
- * download starts with, through that network's proxy when one is set, with TLS on top when the
- * server wants it, and with the same timeouts. Otherwise the test could pass where downloads
- * fail, or the other way round: a proxy that turns the server away, or a network that is the
- * only way out. A download shares its connections over all of those networks; the test takes the
- * first that has an address the server can be reached on (as startNzb picks them). One answer is
- * what the dialog has room for, and the first network is the one most downloads lean on.
+ * download starts with, through the download proxy when it's on and that network's proxy
+ * otherwise, with TLS on top when the server wants it, and with the same timeouts. Otherwise the
+ * test could pass where downloads fail, or the other way round: a proxy that turns the server
+ * away, or a network that is the only way out. A download shares its connections over all of
+ * those networks; the test takes the first that has an address the server can be reached on (as
+ * startNzb picks them). One answer is what the dialog has room for, and the first network is the
+ * one most downloads lean on.
  */
 export async function testUsenetServer(
   server: NewsServerConfig,
   available: NetworkInterfaceInfo[],
-  preferences: NetworkPreferences
+  preferences: NetworkPreferences,
+  downloadProxy?: ProxyConfig
 ): Promise<void> {
   const { host, port } = server
   // The New download dialog starts with every network but the ones left out of the last
@@ -325,8 +327,10 @@ export async function testUsenetServer(
   })
   const iface = compatibleInterfaces(candidates, addresses)[0]
   if (!iface) throw new NoCompatibleRouteError(host)
-  const proxy = preferences[iface.id]?.proxy
-  const proxied = proxy?.enabled === true
+  // The download proxy (Settings) stands in for the network's own while it's on, as downloads do.
+  const ownProxy = preferences[iface.id]?.proxy
+  const proxied = downloadProxy?.enabled === true || ownProxy?.enabled === true
+  const proxy = downloadProxy?.enabled === true ? downloadProxy : ownProxy
   const name = preferences[iface.id]?.customName?.trim() || iface.displayName
 
   const socket = await connectThrough(
@@ -342,7 +346,9 @@ export async function testUsenetServer(
     // is passed on as it said it.
     if (proxied) {
       throw new Error(
-        `Couldn’t reach ${host} through the proxy set on ${name}. (${error.message})`,
+        downloadProxy?.enabled === true
+          ? `Couldn’t reach ${host} through the download proxy. (${error.message})`
+          : `Couldn’t reach ${host} through the proxy set on ${name}. (${error.message})`,
         { cause: error }
       )
     }
