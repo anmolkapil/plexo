@@ -1,6 +1,8 @@
 import type { ProxyConfig, ProxyType } from './types'
 
-type Endpoint = Pick<ProxyConfig, 'type' | 'host' | 'port' | 'username'>
+type Endpoint = Omit<Pick<ProxyConfig, 'type' | 'host' | 'port' | 'username'>, 'type'> & {
+  type: string
+}
 
 const VALID_PROXY_TYPES: readonly ProxyType[] = ['http', 'https', 'socks4', 'socks5']
 

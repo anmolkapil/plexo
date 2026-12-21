@@ -112,6 +112,9 @@ interface RuntimeFields {
   publicationPath?: string
   publicationIdentity?: { dev: number; ino: number }
   checkpointFailed?: boolean
+  missingRequiredProxy?: boolean
+  proxyRequired?: boolean
+  savedSealedProxy?: string
   runPromise?: Promise<void>
   cancelPromise?: Promise<void>
   scheduleStopping?: boolean
@@ -178,6 +181,7 @@ interface PersistedDownloadBase {
   browser?: string
   /** The request's own proxy, sealed the same way (see sealProxy). */
   sealedProxy?: string
+  proxyRequired?: boolean
   customTrackers?: string[]
 }
 
@@ -220,16 +224,12 @@ function unsealBrowser(sealed: string): BrowserContext | undefined {
   }
 }
 
-/** A download's own proxy, its password with it: never written in the clear, sealed apart from
- * the request as the browser's cookies are. Without a keychain it isn't saved at all, and a
- * download resumed after a restart falls back to the download proxy or the network's own. */
 function sealProxy(proxy: ProxyConfig): string | undefined {
-  if (!safeStorage.isEncryptionAvailable()) return undefined
-  if (process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text') {
-    return undefined
-  }
-  // The keychain can refuse; the download is still saved, it just won't keep its proxy.
   try {
+    if (!safeStorage.isEncryptionAvailable()) return undefined
+    if (process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text') {
+      return undefined
+    }
     return safeStorage.encryptString(JSON.stringify(proxy)).toString('base64')
   } catch {
     return undefined
@@ -238,31 +238,50 @@ function sealProxy(proxy: ProxyConfig): string | undefined {
 
 function unsealProxy(sealed: string): ProxyConfig | undefined {
   try {
+    if (!safeStorage.isEncryptionAvailable()) return undefined
     return sanitizeProxyConfig(JSON.parse(safeStorage.decryptString(Buffer.from(sealed, 'base64'))))
   } catch {
     return undefined
   }
 }
 
+const MISSING_PROXY_ERROR =
+  'This download’s proxy could not be restored. Unlock the system keychain and restart Plexo, or remove this download and start it again with its proxy.'
+
 /** A finished download drops its cookies, and its own proxy with them: nothing will ask the
  * server for it again. */
 function savedRequest(
   runtime: DownloadRuntime
-): Pick<PersistedDownloadBase, 'requestPayload' | 'browser' | 'sealedProxy'> {
+): Pick<PersistedDownloadBase, 'requestPayload' | 'browser' | 'sealedProxy' | 'proxyRequired'> {
   const finished = runtime.state.status === 'completed'
+  if (!finished && (runtime.kind === 'http' || runtime.kind === 'nzb')) {
+    const proxy = runtime.requestPayload.proxy
+    if (proxy) runtime.savedSealedProxy = sealProxy(proxy) ?? runtime.savedSealedProxy
+  }
   if (runtime.kind === 'http' && (runtime.requestPayload.browser || runtime.requestPayload.proxy)) {
     const { browser, proxy, ...requestPayload } = runtime.requestPayload
     return {
       requestPayload,
       ...(browser && { browser: finished ? undefined : sealBrowser(browser) }),
-      ...(proxy && { sealedProxy: finished ? undefined : sealProxy(proxy) })
+      ...(!finished && {
+        sealedProxy: runtime.savedSealedProxy,
+        proxyRequired: proxy?.enabled || runtime.proxyRequired || undefined
+      })
     }
   }
   if (runtime.kind === 'nzb' && runtime.requestPayload.proxy) {
     const { proxy, ...requestPayload } = runtime.requestPayload
-    return { requestPayload, sealedProxy: finished ? undefined : sealProxy(proxy) }
+    return {
+      requestPayload,
+      sealedProxy: finished ? undefined : runtime.savedSealedProxy,
+      proxyRequired: !finished && proxy.enabled ? true : undefined
+    }
   }
-  return { requestPayload: runtime.requestPayload }
+  return {
+    requestPayload: runtime.requestPayload,
+    sealedProxy: finished ? undefined : runtime.savedSealedProxy,
+    proxyRequired: !finished && runtime.proxyRequired ? true : undefined
+  }
 }
 
 // Bounds every case where a forced link replacement needs to overwrite the frontier against
@@ -1097,6 +1116,17 @@ export class DownloadManager {
             : sanitizeProxyConfig(requestPayload.proxy)
       }
     }
+    const supportsProxy = requestPayload.kind === 'http' || requestPayload.kind === 'nzb'
+    const restoredProxy =
+      requestPayload.kind === 'http' || requestPayload.kind === 'nzb'
+        ? requestPayload.proxy
+        : undefined
+    const missingRequiredProxy =
+      supportsProxy &&
+      persisted.state.status !== 'completed' &&
+      (persisted.proxyRequired === true ||
+        (typeof persisted.sealedProxy === 'string' && !restoredProxy)) &&
+      restoredProxy?.enabled !== true
     const saved: SavedBlocks = { progress: persisted.progress, complete: persisted.complete }
     let state: DownloadState
     let runtime: DownloadRuntime
@@ -1192,6 +1222,14 @@ export class DownloadManager {
     } else {
       return null
     }
+    runtime.missingRequiredProxy = missingRequiredProxy
+    runtime.proxyRequired = persisted.proxyRequired === true
+    runtime.savedSealedProxy = persisted.sealedProxy
+    if (!missingRequiredProxy && state.error === MISSING_PROXY_ERROR) {
+      state.status = 'paused'
+      state.error = undefined
+      state.resumable = undefined
+    }
     const units = unitsOf(runtime)
     // Restore paused first so the partial file can be checked before scheduled work is queued.
     if (state.status === 'downloading' || state.status === 'queued') {
@@ -1252,6 +1290,15 @@ export class DownloadManager {
           }
         }
         state.bytesDownloaded = units.reduce((sum, unit) => sum + unit.bytesDownloaded, 0)
+      }
+    }
+
+    if (missingRequiredProxy && state.status !== 'completed') {
+      if (state.status !== 'error' || state.resumable !== false) {
+        state.status = 'error'
+        state.error = MISSING_PROXY_ERROR
+        state.resumable = false
+        state.queuedAt = undefined
       }
     }
 
@@ -1628,6 +1675,7 @@ export class DownloadManager {
   ): Promise<void> {
     const runtime = this.runtimes.get(id)
     if (runtime?.kind !== 'http') throw new Error('Only web downloads support replacing a link.')
+    if (runtime.missingRequiredProxy) throw new Error(MISSING_PROXY_ERROR)
     const replaceable = (): boolean => {
       const { status, resumable } = runtime.state
       return (
@@ -1763,6 +1811,7 @@ export class DownloadManager {
     url: string,
     browser: BrowserContext | undefined
   ): Promise<'same' | 'different' | 'unknown'> {
+    if (runtime.missingRequiredProxy) return 'unknown'
     // Nothing downloaded, nothing a different file could spoil.
     if (!runtime.blocks.some((block) => block.bytesDownloaded > 0)) return 'same'
     const available = await this.networks.refresh()
@@ -1806,7 +1855,7 @@ export class DownloadManager {
 
   resume(id: string): void {
     const runtime = this.runtimes.get(id)
-    if (!runtime || runtime.cancelPromise) return
+    if (!runtime || runtime.cancelPromise || runtime.missingRequiredProxy) return
     const { status, resumable } = runtime.state
     if (status !== 'paused' && !(status === 'error' && resumable !== false)) return
 
@@ -1851,6 +1900,7 @@ export class DownloadManager {
   // network is there to resume on is the run's business: with none, it waits for one.
   // `byNetwork`: resumed by switching a network back on, rather than by Resume.
   private async resumeAfterVerifying(runtime: DownloadRuntime, byNetwork: boolean): Promise<void> {
+    if (runtime.missingRequiredProxy) return
     // The paused run can still be winding down: a writer closing, a sample check in flight. A new
     // one must not start beside it — both would go on to publish, and act on each other's streams.
     await runtime.runPromise
@@ -1892,6 +1942,7 @@ export class DownloadManager {
 
   /** Starts a run of a paused, failed or queued download, from where it stopped. */
   private begin(runtime: DownloadRuntime): void {
+    if (runtime.missingRequiredProxy) return
     if (this.suspending || !this.scheduleAllowsDownloads()) {
       this.enqueue(runtime, false)
       this.pushUpdate(runtime)

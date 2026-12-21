@@ -483,8 +483,8 @@ test.describe('the download’s own proxy', () => {
       if (sealing) {
         expect(manifest.sealedProxy).toEqual(expect.any(String))
       } else {
-        // Without a keychain it isn't kept at all: a resume falls back to the other proxies.
         expect(manifest.sealedProxy).toBeUndefined()
+        return
       }
 
       const acceptedBefore = proxy.accepted()
@@ -498,6 +498,119 @@ test.describe('the download’s own proxy', () => {
       }
     } finally {
       await proxy.close()
+    }
+  })
+
+  for (const unavailable of ['no keychain', 'decryption error', 'disabled sealed proxy'] as const) {
+    test(`fails closed when its proxy is unavailable after restart: ${unavailable}`, async ({
+      plexo,
+      serve
+    }) => {
+      const origin = await serve({ size: 32 * BLOCK })
+      const own = await authProxy()
+      const global = await authProxy()
+      const network = await authProxy()
+      try {
+        if (unavailable !== 'no keychain') {
+          test.skip(!(await canSeal(plexo)), 'needs a keychain to restore a sealed proxy')
+        }
+        if (unavailable === 'no keychain') {
+          await plexo.evaluateMain(({ safeStorage }) => {
+            safeStorage.isEncryptionAvailable = () => false
+          }, undefined)
+        }
+        await plexo.api.updateSettings({
+          downloadProxy: { ...proxyAt(global.port), password: SECRET },
+          networkPreferences: { a: { proxy: { ...proxyAt(network.port), password: SECRET } } }
+        })
+        const reached = origin.hold(8 * BLOCK)
+        const id = await plexo.start(origin.url(), origin.sha256, {
+          proxy: { ...proxyAt(own.port), password: SECRET }
+        })
+        await reached
+        await plexo.waitUntil((state) => state.bytesDownloaded > 0)
+        await plexo.api.pauseDownload(id)
+        await plexo.waitForHttpStatus('paused')
+        const partial = `${(await plexo.currentHttp())!.destinationPath}.plexo`
+        const disabledSealed =
+          unavailable === 'disabled sealed proxy'
+            ? await plexo.evaluateMain(
+                ({ safeStorage }, proxy) =>
+                  safeStorage.encryptString(JSON.stringify(proxy)).toString('base64'),
+                { ...proxyAt(own.port), enabled: false, password: SECRET }
+              )
+            : undefined
+        await plexo.quit()
+        origin.release()
+        const before = await readFile(partial)
+        const manifestPath = join(plexo.dirs.userData, 'downloads', id, 'manifest.json')
+        const manifest = JSON.parse(await readFile(manifestPath, 'utf-8'))
+        expect(manifest.proxyRequired).toBe(true)
+        if (unavailable === 'no keychain') {
+          expect(manifest.sealedProxy).toBeUndefined()
+        } else {
+          manifest.sealedProxy =
+            disabledSealed ?? Buffer.from('invalid encrypted proxy').toString('base64')
+          await writeFile(manifestPath, JSON.stringify(manifest))
+        }
+        const requests = origin.log.length
+        const ownRequests = own.accepted() + own.refused()
+        await plexo.launch()
+        const restored = await plexo.currentHttp()
+        expect(restored?.id).toBe(id)
+        expect(restored?.bytesDownloaded).toBeGreaterThan(0)
+        expect(restored?.error).toMatch(/proxy.*restor/i)
+        expect(restored?.error).toMatch(/keychain.*restart|start.*again/i)
+        await plexo.api.resumeDownload(id).catch(() => undefined)
+        await plexo.page.waitForTimeout(1500)
+        expect((await plexo.currentHttp())?.status).not.toBe('completed')
+        expect(origin.log.length).toBe(requests)
+        expect(own.accepted() + own.refused()).toBe(ownRequests)
+        expect(global.accepted() + global.refused()).toBe(0)
+        expect(network.accepted() + network.refused()).toBe(0)
+        expect(await readFile(partial)).toEqual(before)
+      } finally {
+        origin.release()
+        await own.close()
+        await global.close()
+        await network.close()
+      }
+    })
+  }
+
+  test('an unrelated non-resumable error remains non-resumable after restart', async ({
+    plexo,
+    serve
+  }) => {
+    const origin = await serve({ size: 32 * BLOCK })
+    const reached = origin.hold(8 * BLOCK)
+    try {
+      const id = await plexo.start(origin.url(), origin.sha256)
+      await reached
+      await plexo.api.pauseDownload(id)
+      await plexo.waitForHttpStatus('paused')
+      await plexo.quit()
+      origin.release()
+      const path = join(plexo.dirs.userData, 'downloads', id, 'manifest.json')
+      const manifest = JSON.parse(await readFile(path, 'utf-8'))
+      manifest.state.status = 'error'
+      manifest.state.error = 'The source file changed and cannot be resumed.'
+      manifest.state.resumable = false
+      await writeFile(path, JSON.stringify(manifest))
+      const requests = origin.log.length
+      await plexo.launch()
+      expect(await plexo.currentHttp()).toMatchObject({
+        id,
+        status: 'error',
+        error: 'The source file changed and cannot be resumed.',
+        resumable: false
+      })
+      await plexo.api.resumeDownload(id)
+      await plexo.page.waitForTimeout(1500)
+      expect(origin.log.length).toBe(requests)
+      expect(await plexo.currentHttp()).toMatchObject({ status: 'error', resumable: false })
+    } finally {
+      origin.release()
     }
   })
 

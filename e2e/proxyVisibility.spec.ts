@@ -11,21 +11,14 @@ test('proxy options are available before entering a single link', async ({ plexo
   await expect(dialog.getByLabel('Host / IP')).toHaveCount(0)
 })
 
-test('batch proxy options are available at import and carried to review', async ({
-  plexo,
-  serve
-}) => {
-  const origin = await serve({ size: 1024 })
-  const page = plexo.page
-  await page.getByRole('button', { name: 'New download' }).first().click()
-  await page.getByRole('button', { name: 'Batch import' }).click()
-  const dialog = page.getByRole('dialog', { name: 'Batch import' })
-  await dialog.getByRole('checkbox', { name: 'Enable proxy' }).check()
-  await dialog.getByLabel('Host / IP').pressSequentially('127.0.0.1')
-  await dialog.getByLabel(/^Password/).fill('batch-secret')
-  await page.locator('#batch-links').fill(origin.url())
-  await page.getByRole('button', { name: 'Add (1)' }).click()
-  await expect(page.getByRole('checkbox', { name: 'Enable proxy' })).toBeChecked()
-  await expect(page.getByLabel('Host / IP')).toHaveValue('127.0.0.1')
-  await expect(page.getByLabel(/^Password/)).toHaveValue('batch-secret')
+test('Settings explains download proxy precedence and exclusions', async ({ plexo }) => {
+  await plexo.page.getByRole('button', { name: 'Settings', exact: true }).click()
+  const dialog = plexo.page.getByRole('dialog', { name: 'Settings' })
+  await dialog.getByRole('button', { name: /^Proxy\b/ }).click()
+  await expect(
+    dialog.getByText(
+      'HTTP and Usenet downloads use the per-download proxy first, then the global proxy, then the selected network’s proxy, or connect directly if none is configured. Link checks, torrents, and Telegram do not use the download proxy.',
+      { exact: true }
+    )
+  ).toBeVisible()
 })

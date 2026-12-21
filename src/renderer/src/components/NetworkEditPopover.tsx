@@ -186,7 +186,8 @@ export function NetworkEditPopover({
 
           {downloadProxy?.enabled && (
             <p className="font-sans text-[10.5px] leading-snug text-muted-foreground">
-              Downloads go through the download proxy (Settings → Proxy) while it’s on.
+              HTTP and Usenet transfers use the download proxy (Settings → Proxy) unless a
+              per-download proxy is set.
             </p>
           )}
 

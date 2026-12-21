@@ -677,20 +677,14 @@ function NetworkPage({
 }
 
 function ProxyPage({
-  draft,
-  change
+  form,
+  edit
 }: {
-  draft: Draft
-  change: (patch: Partial<Draft>) => void
+  form: ProxyDraft
+  edit: (patch: Partial<ProxyDraft>) => void
 }): React.JSX.Element {
   const { t } = useTranslation()
   const saved = useAppStore((store) => store.downloadProxy)
-  const [form, setForm] = useState<ProxyDraft>(() => draftFromProxy(draft.downloadProxy))
-  const edit = (patch: Partial<ProxyDraft>): void => {
-    const next = { ...form, ...patch }
-    setForm(next)
-    change({ downloadProxy: proxyFromDraft(next) })
-  }
   const connected = form.enabled && form.host.trim().length > 0
   return (
     <>
@@ -1033,6 +1027,12 @@ function LimitsEditor({
       downloadProxy
     }
   })
+  const [proxyForm, setProxyForm] = useState<ProxyDraft>(() => draftFromProxy(draft.downloadProxy))
+  const editProxy = (patch: Partial<ProxyDraft>): void => {
+    const next = { ...proxyForm, ...patch }
+    setProxyForm(next)
+    setDraft((previous) => ({ ...previous, downloadProxy: proxyFromDraft(next) }))
+  }
   const change = (patch: Partial<Draft>): void =>
     setDraft((previous) => ({ ...previous, ...patch }))
   const changeNetwork = (id: string, patch: NetworkPreference): void =>
@@ -1219,7 +1219,7 @@ function LimitsEditor({
               onServerSaved={setUsenet}
             />
           ) : page === PROXY_PAGE ? (
-            <ProxyPage draft={draft} change={change} />
+            <ProxyPage form={proxyForm} edit={editProxy} />
           ) : shown ? (
             <NetworkPage
               key={shown.id}
