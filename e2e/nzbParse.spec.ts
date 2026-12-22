@@ -141,4 +141,32 @@ test.describe('reading an NZB', () => {
       'Trailing dots'
     ])
   })
+
+  test('duplicate long names stay within 255 UTF-8 bytes after deduplication', () => {
+    const ascii = 'a'.repeat(260)
+    const utf8 = 'é'.repeat(200)
+    const earlyDot = `1. ${'b'.repeat(260)}`
+    const nzb = parse(
+      HEAD +
+        file(`&quot;${'a'.repeat(247)} (2).mkv&quot; yEnc (1/1)`) +
+        file(`${ascii}.mkv yEnc (1/1)`) +
+        file(`${ascii}.mkv yEnc (1/1)`) +
+        file(`${utf8}.mkv yEnc (1/1)`) +
+        file(`${utf8}.mkv yEnc (1/1)`) +
+        file(`${earlyDot} yEnc (1/1)`) +
+        file(`${earlyDot} yEnc (1/1)`) +
+        '</nzb>'
+    )
+    const names = nzb.files.map((entry) => entry.name)
+    expect(new Set(names.map((n) => n.toLowerCase())).size).toBe(names.length)
+    for (const name of names) {
+      expect(Buffer.byteLength(name)).toBeLessThanOrEqual(255)
+    }
+    expect(names).toContain(`${'a'.repeat(251)}.mkv`)
+    expect(names).toContain(`${'a'.repeat(247)} (2).mkv`)
+    expect(names).toContain(`${'a'.repeat(247)} (3).mkv`)
+    expect(names).toContain(`${'é'.repeat(125)}.mkv`)
+    expect(names).toContain(`${'é'.repeat(123)} (2).mkv`)
+    expect(names.some((n) => n.startsWith('1. ') && n.endsWith(' (2)'))).toBe(true)
+  })
 })
