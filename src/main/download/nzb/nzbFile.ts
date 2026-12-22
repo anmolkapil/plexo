@@ -238,7 +238,26 @@ export function nameFromSubject(subject: string): string {
     subject
   )
   if (withExtension) return withExtension[1]
-  return beforeArticleCount(beforeYenc(subject)).trim()
+  return beforeArticleCount(beforeYenc(subject)).trim()  
+}
+
+/** Fits `name` (with optional `suffix` inserted before any extension) within `MAX_NAME_BYTES`. */
+function fitName(name: string, suffix = ''): string {
+  const dot = name.lastIndexOf('.')
+  const extension = dot > 0 && name.length - dot <= 16 ? name.slice(dot) : ''
+  const stem = name.slice(0, name.length - extension.length)
+  if (Buffer.byteLength(name) + Buffer.byteLength(suffix) <= MAX_NAME_BYTES) {
+    return suffix ? `${stem}${suffix}${extension}` : name
+  }
+  // As many whole characters as fit before the suffix and extension.
+  let room = MAX_NAME_BYTES - Buffer.byteLength(suffix) - Buffer.byteLength(extension)
+  let kept = ''
+  for (const character of stem) {
+    room -= Buffer.byteLength(character)
+    if (room < 0) break
+    kept += character
+  }
+  return `${kept}${suffix}${extension}`
 }
 
 /**
@@ -255,20 +274,7 @@ export function safeName(raw: string, fallback: string): string {
   name = name.slice(0, end).trim()
   if (!name || name === '.' || name === '..') name = fallback
   if (WINDOWS_RESERVED.test(name)) name = `_${name}`
-  if (Buffer.byteLength(name) > MAX_NAME_BYTES) {
-    const dot = name.lastIndexOf('.')
-    const extension = dot > 0 && name.length - dot <= 16 ? name.slice(dot) : ''
-    // As many whole characters as fit before the extension.
-    let room = MAX_NAME_BYTES - Buffer.byteLength(extension)
-    let kept = ''
-    for (const character of name.slice(0, name.length - extension.length)) {
-      room -= Buffer.byteLength(character)
-      if (room < 0) break
-      kept += character
-    }
-    name = kept + extension
-  }
-  return name
+    return fitName(name)
 }
 
 /** "Name (2).ext": a second file of the same name. Compared without case, as macOS and Windows
@@ -282,9 +288,7 @@ function uniqueNames(names: string[]): string[] {
     let candidate = name
     let index = next.get(name.toLowerCase()) ?? 2
     for (; taken.has(candidate.toLowerCase()); index++) {
-      const dot = name.lastIndexOf('.')
-      candidate =
-        dot > 0 ? `${name.slice(0, dot)} (${index})${name.slice(dot)}` : `${name} (${index})`
+      candidate = fitName(name, ` (${index})`)
     }
     next.set(name.toLowerCase(), index)
     taken.add(candidate.toLowerCase())
