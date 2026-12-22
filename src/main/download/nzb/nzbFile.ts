@@ -238,7 +238,7 @@ export function nameFromSubject(subject: string): string {
     subject
   )
   if (withExtension) return withExtension[1]
-  return beforeArticleCount(beforeYenc(subject)).trim()  
+  return beforeArticleCount(beforeYenc(subject)).trim()
 }
 
 /** Fits `name` (with optional `suffix` inserted before any extension) within `MAX_NAME_BYTES`. */
