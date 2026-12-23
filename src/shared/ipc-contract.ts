@@ -59,6 +59,8 @@ export interface IpcContract {
   torrentTrackers: { args: [id: string]; result: TorrentTrackersResult }
   /** Adds custom trackers to a torrent download. */
   addTorrentTrackers: { args: [id: string, trackers: string[]]; result: TorrentTrackersResult }
+  /** Forces a recheck of a torrent download's files on disk. */
+  recheckTorrent: { args: [id: string]; result: void }
   pauseDownload: { args: [id: string]; result: void }
   resumeDownload: { args: [id: string]; result: void }
   /** Moves a queued download to the front of the queue, to start when a place is free. */

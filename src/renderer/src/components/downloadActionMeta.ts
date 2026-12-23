@@ -158,6 +158,14 @@ export const ACTION_META: Record<ActionId, ActionMeta> = {
     single: true,
     failure: SOMETHING_WRONG,
     icon: Radio
+  },
+  recheck: {
+    label: 'Force recheck',
+    toolbar: 'Recheck',
+    single: true,
+    working: 'Rechecking',
+    failure: 'Couldn’t recheck',
+    icon: RefreshCw
   }
 }
 

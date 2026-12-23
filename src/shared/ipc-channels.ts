@@ -22,6 +22,7 @@ export const IpcChannels = {
   chooseTorrentFiles: 'download:choose-torrent-files',
   torrentTrackers: 'download:torrent-trackers',
   addTorrentTrackers: 'download:add-torrent-trackers',
+  recheckTorrent: 'download:recheck-torrent',
   pauseDownload: 'download:pause',
   resumeDownload: 'download:resume',
   startNext: 'download:start-next',

@@ -59,6 +59,7 @@ const plexoApi = {
   torrentTrackers: (downloadId: string) => invoke('torrentTrackers', downloadId),
   addTorrentTrackers: (downloadId: string, trackers: string[]) =>
     invoke('addTorrentTrackers', downloadId, trackers),
+  recheckTorrent: (downloadId: string) => invoke('recheckTorrent', downloadId),
   pauseDownload: (downloadId: string) => invoke('pauseDownload', downloadId),
   resumeDownload: (downloadId: string) => invoke('resumeDownload', downloadId),
   startNext: (downloadId: string) => invoke('startNext', downloadId),

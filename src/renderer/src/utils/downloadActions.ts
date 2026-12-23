@@ -22,6 +22,7 @@ export type ActionId =
   | 'remove'
   | 'trash'
   | 'trackers'
+  | 'recheck'
 
 export type DownloadItem = DownloadState | FinishedDownload
 
@@ -78,7 +79,8 @@ const appliesTo: Record<ActionId, (item: DownloadItem) => boolean> = {
   cancel: isCancellable,
   remove: (item) => isDone(item) || isFailed(item),
   trash: isTrashable,
-  trackers: (item) => !isFinished(item) && item.kind === 'torrent'
+  trackers: (item) => !isFinished(item) && item.kind === 'torrent',
+  recheck: (item) => item.kind === 'torrent'
 }
 
 /** These make sense for one download at a time: with several selected, they aren't offered. */
@@ -90,7 +92,8 @@ const SINGLE_ONLY: ReadonlySet<ActionId> = new Set([
   'again',
   'open',
   'reveal',
-  'trackers'
+  'trackers',
+  'recheck'
 ])
 
 /** The order they're shown in, in groups: what to do with it, its link, getting rid of it.
@@ -108,7 +111,8 @@ export const ACTION_GROUPS: readonly (readonly ActionId[])[] = [
     'again',
     'open',
     'reveal',
-    'trackers'
+    'trackers',
+    'recheck'
   ],
   ['copy'],
   ['cancel', 'remove', 'trash']

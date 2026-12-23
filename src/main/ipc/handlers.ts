@@ -327,6 +327,9 @@ export function registerIpcHandlers(
     }
     return manager.addTorrentTrackers(id, trackers)
   })
+  handle('recheckTorrent', async (_event, id) => {
+    await manager.recheckTorrent(id)
+  })
 
   handle('pauseDownload', async (_event, id) => {
     await manager.pause(id)

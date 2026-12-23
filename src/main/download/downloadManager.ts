@@ -2128,6 +2128,13 @@ export class DownloadManager {
     }
   }
 
+  /** Forces a recheck of a torrent download's files on disk. */
+  async recheckTorrent(id: string): Promise<void> {
+    const runtime = this.runtimes.get(id)
+    if (!runtime || runtime.kind !== 'torrent') throw new Error('Not a torrent download')
+    runtime.transfer.recheck()
+  }
+
   async cancel(id: string): Promise<void> {
     const runtime = this.runtimes.get(id)
     if (runtime?.cancelPromise) return runtime.cancelPromise
