@@ -77,6 +77,13 @@ export function DownloadActionsProvider({
         case 'trackers':
           setManagingTrackers(targets[0] as DownloadState)
           return true
+        case 'recheck':
+          try {
+            await window.plexo.recheckTorrent(targets[0].id)
+            return true
+          } catch (cause) {
+            return fail(cause)
+          }
         case 'again': {
           // Nothing of it can be kept: it goes, and its link waits in New download to start over.
           // Only once it's really gone, so the new one can't collide with what's left of it.

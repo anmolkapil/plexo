@@ -519,6 +519,16 @@ export const DownloadingScreen = memo(function DownloadingScreen({
                     type="button"
                     variant="outline"
                     size="xs"
+                    onClick={() => void perform('recheck', [download])}
+                    className="h-auto cursor-default rounded-[4px] border-[0.5px] bg-card px-[7px] py-[3px] font-mono text-[10.5px] leading-none font-medium text-[var(--text-secondary)] hover:bg-secondary dark:bg-card"
+                  >
+                    Recheck
+                  </Button>
+                  <Dot />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
                     onClick={() => void perform('trackers', [download])}
                     className="h-auto cursor-default rounded-[4px] border-[0.5px] bg-card px-[7px] py-[3px] font-mono text-[10.5px] leading-none font-medium text-[var(--text-secondary)] hover:bg-secondary dark:bg-card"
                   >

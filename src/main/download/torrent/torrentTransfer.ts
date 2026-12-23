@@ -12,6 +12,7 @@ import {
   type TransferHost,
   type TorrentTransferTarget
 } from '../transfer'
+import { pathExists } from '../paths'
 import { createClient, isTorrentPrivate, loadClientNamer, storeNamed } from './engine'
 import { bitfieldOf, creditPiece, pickNetwork } from './peers'
 
@@ -179,6 +180,13 @@ export class TorrentTransfer implements Transfer {
         connect: (options) => this.connect(options),
         maxConns: PEERS_PER_NETWORK * Math.max(1, this.usable().length)
       })
+      const hasCompleted = this.runtime.pieces.some((p) => p.status === 'completed')
+      const destinationExists = await pathExists(this.destination).catch(() => false)
+      const initialBitfield = hasCompleted
+        ? bitfieldOf(this.runtime.pieces.map((block) => block.status === 'completed'))
+        : destinationExists
+          ? undefined
+          : undefined
       await new Promise<void>((resolve) => {
         let closing = false
         const close = (): void => {
@@ -199,7 +207,7 @@ export class TorrentTransfer implements Transfer {
           close()
         })
         client._connPool?.tcpServer.on('connection', (socket: Socket) => this.onIncoming(socket))
-        this.add(client)
+        this.add(client, initialBitfield)
       })
     } catch (error) {
       this.host.failDownload(message(error), false, error)
@@ -255,7 +263,37 @@ export class TorrentTransfer implements Transfer {
     this.host.scheduleUpdate()
   }
 
-  private add(client: WebTorrent): void {
+  /** Forces a recheck of the torrent files on disk. */
+  recheck(): void {
+    const doRecheck = async (): Promise<void> => {
+      this.closeClient?.()
+      await this.ended
+      this.reset()
+      for (const piece of this.runtime.pieces) {
+        piece.status = 'pending'
+        piece.bytesDownloaded = 0
+        piece.provisionalBytes = 0
+        piece.bytesByInterface = {}
+      }
+      recomputeAggregates(this.runtime.state, this.runtime.pieces)
+      this.runtime.state.bytesDownloaded = 0
+      for (const network of this.runtime.state.networks) {
+        network.bytesDownloaded = 0
+      }
+      this.host.scheduleUpdate()
+
+      const wasActive =
+        this.runtime.state.status === 'downloading' || this.runtime.state.status === 'queued'
+      if (!wasActive) {
+        this.runtime.state.status = 'downloading'
+        this.runtime.state.startedAt = Date.now()
+      }
+      this.reconcile()
+    }
+    void doRecheck()
+  }
+
+  private add(client: WebTorrent, bitfield?: Uint8Array): void {
     const custom =
       this.isPrivate === false && this.runtime.customTrackers
         ? this.runtime.customTrackers
@@ -266,9 +304,7 @@ export class TorrentTransfer implements Transfer {
     const torrent = client.add(this.torrentFile, {
       path: dirname(this.destination),
       store: this.store!,
-      // Trusted as done, bar a hash check of a piece or two per file (more if one fails).
-      bitfield: bitfieldOf(this.runtime.pieces.map((block) => block.status === 'completed')),
-      // Nothing until webtorrent is ready to be told which files (below), as on a change.
+      bitfield,
       deselect: true,
       announce: custom && custom.length > 0 ? custom : undefined
     })
