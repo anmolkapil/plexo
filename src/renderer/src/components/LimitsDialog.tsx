@@ -54,6 +54,7 @@ type Draft = Pick<
   | 'speedLimit'
   | 'slowMode'
   | 'slowModeSpeed'
+  | 'torrentUploads'
   | 'downloadsAtOnce'
   | 'networkPreferences'
   | 'downloadSchedule'
@@ -69,6 +70,7 @@ const GENERAL_DEFAULTS = {
   speedLimit: undefined,
   slowMode: false,
   slowModeSpeed: DEFAULT_SLOW_MODE_SPEED,
+  torrentUploads: true,
   downloadsAtOnce: DOWNLOADS_AT_ONCE.default,
   defaultDestinationDir: undefined
 } satisfies Partial<Draft>
@@ -275,6 +277,7 @@ function GeneralPage({
     speedLimit,
     slowMode,
     slowModeSpeed,
+    torrentUploads,
     downloadsAtOnce,
     openAtLogin,
     startMinimized,
@@ -366,6 +369,21 @@ function GeneralPage({
             <Switch checked={slowMode} onCheckedChange={(slowMode) => change({ slowMode })} />
           </label>
         </div>
+      </section>
+
+      <section className={sectionClass}>
+        <h4 className={headingClass}>Torrent uploads</h4>
+        <p className={hintClass}>
+          Torrents give pieces to other peers while they download. Turn off when a network’s upload
+          is too slow for it; some peers send less to those who don’t share.
+        </p>
+        <label className="flex w-fit items-center gap-2 text-[13px]">
+          Upload to peers
+          <Switch
+            checked={torrentUploads}
+            onCheckedChange={(torrentUploads) => change({ torrentUploads })}
+          />
+        </label>
       </section>
 
       <section className={sectionClass}>
@@ -952,6 +970,7 @@ function LimitsEditor({
       speedLimit,
       slowMode,
       slowModeSpeed,
+      torrentUploads,
       downloadsAtOnce,
       networkPreferences,
       downloadSchedule,
@@ -964,6 +983,7 @@ function LimitsEditor({
       speedLimit,
       slowMode,
       slowModeSpeed,
+      torrentUploads,
       downloadsAtOnce,
       networkPreferences,
       downloadSchedule,
@@ -1005,6 +1025,7 @@ function LimitsEditor({
     if (draft.speedLimit !== store.speedLimit) patch.speedLimit = draft.speedLimit
     if (draft.slowMode !== store.slowMode) patch.slowMode = draft.slowMode
     if (draft.slowModeSpeed !== store.slowModeSpeed) patch.slowModeSpeed = draft.slowModeSpeed
+    if (draft.torrentUploads !== store.torrentUploads) patch.torrentUploads = draft.torrentUploads
     if (draft.downloadsAtOnce !== store.downloadsAtOnce)
       patch.downloadsAtOnce = draft.downloadsAtOnce
     if (draft.downloadSchedule !== store.downloadSchedule)

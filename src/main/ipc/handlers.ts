@@ -213,6 +213,7 @@ export function registerIpcHandlers(
         downloadsAtOnce: settings.downloadsAtOnce ?? DOWNLOADS_AT_ONCE.default,
         speedLimit: settings.speedLimit,
         slowMode: settings.slowMode ?? false,
+        torrentUploads: settings.torrentUploads ?? true,
         slowModeSpeed: settings.slowModeSpeed ?? DEFAULT_SLOW_MODE_SPEED,
         speedUnit: settings.speedUnit ?? 'bytes',
         language: await loadLanguage(),
@@ -233,6 +234,7 @@ export function registerIpcHandlers(
         networkPreferences: {},
         downloadsAtOnce: DOWNLOADS_AT_ONCE.default,
         slowMode: false,
+        torrentUploads: true,
         slowModeSpeed: DEFAULT_SLOW_MODE_SPEED,
         speedUnit: 'bytes',
         language: FALLBACK_LANGUAGE

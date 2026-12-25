@@ -86,6 +86,9 @@ export class Limits {
     return join(app.getPath('userData'), 'network-usage.json')
   }
 
+  /** Whether torrents give pieces to other peers (see AppSettings.torrentUploads). */
+  torrentUploads = true
+
   /** Takes up the limits in `settings`. Slow mode, when on, stands in for the total limit. */
   configure(settings: AppSettings): void {
     // A slow mode speed never changed isn't saved: it's the default the window shows.
@@ -93,6 +96,7 @@ export class Limits {
       ? (settings.slowModeSpeed ?? DEFAULT_SLOW_MODE_SPEED)
       : settings.speedLimit
     this.total = adjust(this.total, total)
+    this.torrentUploads = settings.torrentUploads ?? true
     const preferences = settings.networkPreferences ?? {}
     for (const id of new Set([...this.perNetwork.keys(), ...Object.keys(preferences)])) {
       const bucket = adjust(this.perNetwork.get(id) ?? null, preferences[id]?.speedLimit)

@@ -591,6 +591,8 @@ export interface AppSettings {
   /** While on, slowModeSpeed stands in for speedLimit: a one-click lower limit for calls. */
   slowMode?: boolean
   slowModeSpeed?: number
+  /** Only ever saved as false: torrents give pieces to other peers unless turned off. */
+  torrentUploads?: boolean
   /** How speeds are shown everywhere; sizes stay in bytes either way. */
   speedUnit?: SpeedUnit
   /** Active UI language code (BCP-47, matching `src/locales/<code>.json`). */
@@ -624,6 +626,7 @@ export interface InitialState {
   downloadsAtOnce: number
   speedLimit?: number
   slowMode: boolean
+  torrentUploads: boolean
   slowModeSpeed: number
   speedUnit: SpeedUnit
   language: string
