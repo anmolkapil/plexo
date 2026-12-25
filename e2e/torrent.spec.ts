@@ -329,6 +329,59 @@ test.describe('uploading', () => {
     // Nothing is moving once it's done.
     expect(done.uploadSpeedBytesPerSec ?? 0).toBe(0)
   })
+
+  /** A client with only Plexo to fetch from: it drops the seeder, so any piece it has is one
+   * Plexo gave it. */
+  async function leechFromPlexo(torrent: Torrent): Promise<Torrent> {
+    const other = await swarm.leech(torrent)
+    other.on('wire', (wire: Wire, address: string) => {
+      if (!address.replace(/^::ffff:/, '').startsWith(`${LAN_ADDRESS}:`)) wire.destroy()
+      else other.emit('plexo')
+    })
+    return other
+  }
+
+  test('with torrent uploads off, peers get nothing', async ({ plexo }) => {
+    const data = seededBytes(4 * MB, 52)
+    const torrent = await swarm.seed([named(data, 'kept.bin')], {
+      pieceLength: PIECE,
+      uploadLimit: 400 * KB
+    })
+    const other = await leechFromPlexo(torrent)
+    let connected = false
+    other.once('plexo', () => (connected = true))
+
+    await plexo.api.updateSettings({ torrentUploads: false })
+    await plexo.start(await torrentFileOnDisk(torrent), sha256(data), { networks: ['b'] })
+    const done = await plexo.waitForTorrentStatus('completed', 60_000)
+    expect(connected, 'Plexo connected to the other client').toBe(true)
+    expect(done.bytesUploaded ?? 0).toBe(0)
+  })
+
+  test('uploads stop and start again as the setting changes mid-download', async ({ plexo }) => {
+    test.setTimeout(100_000)
+    const data = seededBytes(16 * MB, 53)
+    const torrent = await swarm.seed([named(data, 'toggled.bin')], {
+      pieceLength: PIECE,
+      uploadLimit: 400 * KB
+    })
+    await leechFromPlexo(torrent)
+    const sent = async (): Promise<number> => (await plexo.currentTorrent())?.bytesUploaded ?? 0
+
+    await plexo.start(await torrentFileOnDisk(torrent), sha256(data), { networks: ['b'] })
+    await expect.poll(sent, { timeout: 15_000 }).toBeGreaterThan(0)
+
+    await plexo.api.updateSettings({ torrentUploads: false })
+    await plexo.page.waitForTimeout(1000)
+    const stoppedAt = await sent()
+    // Past a rechoke (every 10 s), which would serve someone again if the setting didn't hold.
+    await plexo.page.waitForTimeout(11_000)
+    expect(await sent()).toBe(stoppedAt)
+
+    await plexo.api.updateSettings({ torrentUploads: true })
+    await expect.poll(sent, { timeout: 15_000 }).toBeGreaterThan(stoppedAt)
+    await plexo.waitForTorrentStatus('completed', 60_000)
+  })
 })
 
 test.describe('managing trackers', () => {

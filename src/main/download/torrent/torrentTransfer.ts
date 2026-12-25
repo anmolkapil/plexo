@@ -86,6 +86,8 @@ export class TorrentTransfer implements Transfer {
   /** By twin key: when it may be dialled again. */
   private twinRetryAt = new Map<string, number>()
   private isPrivate: boolean | null = null
+  /** Whether this run's torrent gives pieces to peers, as it was last told. */
+  private uploads = true
 
   constructor(
     private readonly runtime: TorrentTransferTarget,
@@ -101,6 +103,7 @@ export class TorrentTransfer implements Transfer {
     const usable = this.usable()
     if (!this.ended) this.ended = this.run()
     if (this.client) this.client.maxConns = PEERS_PER_NETWORK * usable.length
+    this.applyUploads()
     // A network switched off, or gone, takes its peers with it.
     for (const [wire, peer] of this.peers) {
       if (!usable.some((network) => network.id === peer.state.interfaceId)) wire.destroy()
@@ -273,6 +276,9 @@ export class TorrentTransfer implements Transfer {
       announce: custom && custom.length > 0 ? custom : undefined
     })
     this.engineTorrent = torrent
+    // A new torrent uploads until told otherwise.
+    this.uploads = true
+    this.applyUploads()
     torrent.on('wire', (wire: Wire, address: string, key?: string) =>
       this.onWire(wire, address, key)
     )
@@ -283,6 +289,14 @@ export class TorrentTransfer implements Transfer {
       this.followEngine(torrent)
     })
     torrent.on('error', (error: unknown) => this.host.failDownload(message(error), false, error))
+  }
+
+  /** Takes up the uploads setting, only when it changed: turning them off cuts peers off. */
+  private applyUploads(): void {
+    const { torrentUploads } = this.host.limits
+    if (!this.engineTorrent || this.uploads === torrentUploads) return
+    this.uploads = torrentUploads
+    this.engineTorrent.setUploads(torrentUploads)
   }
 
   /** The networks peers may use now. One that can't reach the swarm stays, for its one dial. */

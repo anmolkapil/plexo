@@ -33,7 +33,7 @@ index 212f038..0fc41b3 100644
    }
  
 diff --git a/node_modules/webtorrent/lib/torrent.js b/node_modules/webtorrent/lib/torrent.js
-index 771a87f..88f4893 100644
+index 771a87f..e539530 100644
 --- a/node_modules/webtorrent/lib/torrent.js
 +++ b/node_modules/webtorrent/lib/torrent.js
 @@ -1120,6 +1120,23 @@ export default class Torrent extends EventEmitter {
@@ -78,7 +78,35 @@ index 771a87f..88f4893 100644
  
      if (this.ready) {
        queueMicrotask(() => {
-@@ -2122,7 +2139,7 @@ export default class Torrent extends EventEmitter {
+@@ -1461,7 +1478,7 @@ export default class Torrent extends EventEmitter {
+     })
+ 
+     wire.once('interested', () => {
+-      wire.unchoke()
++      if (this._rechokeNumSlots > 0) wire.unchoke()
+     })
+ 
+     wire.once('close', () => {
+@@ -1786,6 +1803,18 @@ export default class Torrent extends EventEmitter {
+     }
+   }
+ 
++  /**
++   * Plexo: whether peers may take pieces from this torrent. Off, every peer is choked at once and
++   * stays choked; on again, the next rechoke picks who to serve.
++   */
++  setUploads (on) {
++    this._rechokeNumSlots = on ? 10 : 0
++    if (on) return
++    this._rechokeOptimisticWire = null
++    this._rechokeOptimisticTime = 0
++    for (const wire of this.wires) wire.choke()
++  }
++
+   /**
+    * Called periodically to update the choked status of all peers, handling optimistic
+    * unchoking as described in BEP3.
+@@ -2122,7 +2151,7 @@ export default class Torrent extends EventEmitter {
        const utpServer = this.client._utpServer
        peer.conn = utpServer ? utpServer.connect(opts.port, opts.host) : utp.connect(opts.port, opts.host)
      } else {
@@ -87,7 +115,7 @@ index 771a87f..88f4893 100644
      }
  
      const conn = peer.conn
-@@ -2143,7 +2160,7 @@ export default class Torrent extends EventEmitter {
+@@ -2143,7 +2172,7 @@ export default class Torrent extends EventEmitter {
  
      // When connection closes, attempt reconnect after timeout (with exponential backoff)
      conn.on('close', () => {

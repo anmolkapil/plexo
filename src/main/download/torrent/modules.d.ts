@@ -80,6 +80,9 @@ declare module 'webtorrent' {
     /** Added by Plexo's patch: dials `address` again under `key`, shaking hands as `peerId` (hex),
      * so one peer can be reached over more than one network. Null if `key` is already there. */
     addTwinPeer(address: string, key: string, peerId: string): object | null
+    /** Added by Plexo's patch: whether peers may take pieces from this torrent. Off, those being
+     * served are cut off at once. */
+    setUploads(on: boolean): void
   }
 
   export default class WebTorrent extends EventEmitter {

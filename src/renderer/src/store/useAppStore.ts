@@ -59,6 +59,7 @@ interface AppStore {
   /** Persisted — the speed limits (see AppSettings). */
   speedLimit: number | undefined
   slowMode: boolean
+  torrentUploads: boolean
   slowModeSpeed: number
   /** Persisted — MB/s or Mbps, for every speed shown. */
   speedUnit: SpeedUnit
@@ -175,6 +176,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   downloadsAtOnce: initial.downloadsAtOnce,
   speedLimit: initial.speedLimit,
   slowMode: initial.slowMode,
+  torrentUploads: initial.torrentUploads,
   slowModeSpeed: initial.slowModeSpeed,
   speedUnit: initial.speedUnit,
   language: initial.language,
