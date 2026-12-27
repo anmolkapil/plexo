@@ -101,11 +101,10 @@ test.describe('language switching @smoke', () => {
 
   test('failed Save preserves both languages and the draft can be retried', async ({ plexo }) => {
     const dialog = await chooseChinese(plexo)
-    // Make the atomic settings write fail on every OS, without relying on permission bits.
-    const temporaryPath = join(
-      plexo.dirs.userData,
-      `app-settings.json.${plexo.electronApp.process().pid}.tmp`
-    )
+    // Windows can launch Electron through a shell. Block the file the main process
+    // actually stages, using its PID rather than the launcher's.
+    const mainPid = await plexo.evaluateMain(() => process.pid, null)
+    const temporaryPath = join(plexo.dirs.userData, `app-settings.json.${mainPid}.tmp`)
     await mkdir(temporaryPath)
     try {
       await dialog.getByRole('button', { name: 'Save', exact: true }).click()

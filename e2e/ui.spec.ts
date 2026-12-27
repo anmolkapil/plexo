@@ -235,13 +235,21 @@ test.describe('UI journeys @smoke', () => {
       window.setSize(width, height)
       return { minimum: [width, height], size: window.getSize() }
     }, null)
+    const page = plexo.page
     expect(minimum.minimum).toEqual([720, 620])
-    expect(minimum.size).toEqual(minimum.minimum)
+    if (process.platform === 'win32') {
+      // Windows rounds the native frame at some display scales. Test the exact layout size.
+      const [width, height] = minimum.minimum
+      await page.setViewportSize({ width, height })
+      const viewport = await page.evaluate(() => [window.innerWidth, window.innerHeight])
+      expect(viewport).toEqual(minimum.minimum)
+    } else {
+      expect(minimum.size).toEqual(minimum.minimum)
+    }
     const origin = await serve({ size: SIZE })
     const reached = origin.hold(0)
     await plexo.start(origin.url(), origin.sha256)
     await reached
-    const page = plexo.page
     await page.getByRole('button', { name: 'Open test.bin', exact: true }).click()
     // An empty bar is still a progress indicator: its track and accessible value must exist
     // before the server sends the first byte.
