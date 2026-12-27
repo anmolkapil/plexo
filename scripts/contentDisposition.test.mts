@@ -22,6 +22,21 @@ test('ISO-8859-1 filename* still wins over RFC 2047 filename', () => {
   assert.equal(parseContentDispositionFilename(d), '\u00a3 rates.txt')
 })
 
+test('filename* keeps spaces and stops at the next parameter', () => {
+  const d = "attachment; filename*=UTF-8''Quarterly caf%C3%A9.pdf; size=10"
+  assert.equal(parseContentDispositionFilename(d), 'Quarterly caf\u00e9.pdf')
+})
+
+test('a Latin-1 filename* keeps spaces and the extension', () => {
+  const d = "attachment; filename*=iso-8859-1'en'%A3 rates.txt"
+  assert.equal(parseContentDispositionFilename(d), '\u00a3 rates.txt')
+})
+
+test('a decoding error after a space still falls back to filename', () => {
+  const d = "attachment; filename*=UTF-8''Team caf%E9.pdf; filename=Team-cafe.pdf"
+  assert.equal(parseContentDispositionFilename(d), 'Team-cafe.pdf')
+})
+
 test('an undecodable filename* falls back to a usable filename=', () => {
   const d = 'attachment; filename*=UTF-8\'\'caf%E9.pdf; filename="caf\u00e9.pdf"'
   assert.equal(parseContentDispositionFilename(d), 'caf\u00e9.pdf')

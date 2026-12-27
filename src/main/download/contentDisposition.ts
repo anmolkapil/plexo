@@ -78,7 +78,8 @@ export function parseContentDispositionFilename(disposition: string): string | n
   // another parameter cannot shadow filename. HTTP permits spaces/tabs around '='. An unquoted
   // value runs to the next ';', as browsers read it: servers send filename=my report.pdf.
   const parameters = new Map<string, { raw: string; quoted: boolean }>()
-  const extendedPattern = /^([a-zA-Z0-9_-]+)'[^']*'([^;\s]+)/
+  // Some servers send literal spaces in filename* instead of %20.
+  const extendedPattern = /^([a-zA-Z0-9_-]+)'[^']*'([^;]+)$/
   let firstQuotedFilename: string | undefined
   const parameter =
     /(?:^|;)[ \t]*([!#$%&'*+.^_`|~0-9a-z-]+)[ \t]*=[ \t]*(("(?:[^"\\]|\\.)*")|([^; \t](?:[^;]*[^; \t])?))/gi

@@ -220,6 +220,11 @@ test.describe('file names @smoke', () => {
       /^café\.csv$/
     ],
     [
+      'an extended filename keeps literal spaces and the extension',
+      "attachment; filename*=UTF-8''Quarterly Report.pdf; size=10",
+      /^Quarterly Report\.pdf$/
+    ],
+    [
       'an undecodable filename star does not hide a usable filename',
       'attachment; filename*=UTF-8\'\'caf%E9.pdf; filename="café.pdf"',
       /^café\.pdf$/
