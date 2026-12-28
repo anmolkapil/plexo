@@ -1,5 +1,5 @@
 import { createWriteStream, type WriteStream } from 'node:fs'
-import { lstat, open, rename, rm, stat } from 'node:fs/promises'
+import { lstat, open, rename, rm, stat, truncate } from 'node:fs/promises'
 import { basename, dirname, extname, join } from 'node:path'
 
 /** Per stream: 32 streams hold at most 16 MiB. A full buffer is also what tells Auto the disk is
@@ -45,6 +45,14 @@ export class DownloadFile {
 
   async size(): Promise<number> {
     return (await stat(this.path)).size
+  }
+
+  /** Drops what lies past the first `bytes`: left by an earlier attempt that got further, when the
+   * server made the file anew and shorter. Throws if it holds less, rather than pad it. */
+  async cutTo(bytes: number): Promise<void> {
+    const size = await this.size()
+    if (size < bytes) throw new Error('Download file is shorter than what was received')
+    if (size > bytes) await truncate(this.path, bytes)
   }
 
   async publish(

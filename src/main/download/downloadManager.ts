@@ -2391,6 +2391,10 @@ export class DownloadManager {
         throw new Error('Download is incomplete — refusing to publish the file')
       }
       await this.persistNow(runtime)
+      // Of unknown size, publish can't check it: what came in is all there is of the file.
+      if (runtime.kind === 'http' && runtime.state.totalBytes === 0) {
+        await runtime.file.cutTo(runtime.state.bytesDownloaded)
+      }
       const publishedPath = await runtime.file.publish(
         runtime.state.destinationPath,
         runtime.state.totalBytes,

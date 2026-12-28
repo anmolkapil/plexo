@@ -1,5 +1,5 @@
 import { BLOCK, expect, LAN_ADDRESS, test } from './fixtures'
-import { isProbe, seededBytes, type Fault, type LoggedRequest } from './origin'
+import { isProbe, seededBytes, sha256, type Fault, type LoggedRequest } from './origin'
 
 // B. A misbehaving server or network. The rule every case here must satisfy — enforced by the
 // automatic checks in fixtures.ts — is that a download never ends `completed` with wrong bytes:
@@ -97,6 +97,52 @@ test.describe('servers without range support @smoke', () => {
     await plexo.waitForStatus('completed')
     expect(transfers, 'the second attempt fetched the whole file again').toBe(2)
   })
+})
+
+test.describe('a file made anew for each request, shorter the second time @smoke', () => {
+  // A zip or an export built on the fly: no size, no ranges, no validators. Starting over writes
+  // over the staging file, and what it held past the new end must not stay in the download.
+  const served = { size: 10 * BLOCK, ranges: false, contentLength: false, etag: null }
+  const next = seededBytes(4 * BLOCK + 100, 2)
+
+  test('after a dropped connection', async ({ plexo, serve }) => {
+    const origin = await serve(served)
+    let transfers = 0
+    origin.setRule(({ range }) => {
+      if (isProbe(range) || transfers++ > 0) return 'ok'
+      return { cutAfter: 8 * BLOCK, afterMs: 300 }
+    })
+    origin.setVersionRule(({ range }) =>
+      !isProbe(range) && transfers > 1 ? { content: next, etag: null } : undefined
+    )
+    await plexo.start(origin.url(), sha256(next))
+    const state = await plexo.waitForStatus('completed')
+    expect(transfers).toBe(2)
+    expect(state.bytesDownloaded).toBe(next.length)
+  })
+
+  for (const [label, killed] of [
+    ['after a pause', false],
+    ['after a crash', true]
+  ] as const) {
+    test(label, async ({ plexo, serve }) => {
+      const origin = await serve(served)
+      const reached = origin.hold(8 * BLOCK)
+      const id = await plexo.start(origin.url(), sha256(next))
+      await reached
+      await plexo.waitUntil((state) => state.bytesDownloaded === 8 * BLOCK)
+      if (killed) await plexo.kill()
+      else await plexo.api.pauseDownload(id)
+      origin.setContent(next, null)
+      origin.release()
+      if (killed) await plexo.launch()
+
+      await plexo.waitForStatus('paused')
+      await plexo.api.resumeDownload(id)
+      const state = await plexo.waitForStatus('completed')
+      expect(state.bytesDownloaded).toBe(next.length)
+    })
+  }
 })
 
 test('one network dies for good mid-download; the other finishes it @smoke', async ({
